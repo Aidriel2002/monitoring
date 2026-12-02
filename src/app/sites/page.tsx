@@ -98,10 +98,13 @@ function getSiteOldestOffline(site: Project): number {
   const times = site.devices
     .filter((d) => d.onlineStatus !== "ON" && d.lastOnline > 0)
     .map((d) => d.lastOnline);
-  if (times.length > 0) return Math.min(...times);
+  const fromDevices = times.length > 0 ? Math.min(...times) : 0;
   // Shared projects whose device history is denied still carry the outage
   // start the server tracked from aggregate counts.
-  return site.oldestOffline || 0;
+  const tracked = site.oldestOffline || 0;
+  // Prefer the older of the two so continuous site downtime matches /dashboard.
+  if (tracked > 0 && fromDevices > 0) return Math.min(tracked, fromDevices);
+  return tracked > 0 ? tracked : fromDevices;
 }
 
 export default function SitesPage() {

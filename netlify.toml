@@ -12,8 +12,9 @@
 #   SUPABASE_SERVICE_ROLE_KEY
 #   TELEGRAM_BOT_TOKEN          (required for outage reports — the bot will
 #                                NOT send downsite alerts online without it;
-#                                also run supabase/migration_v9.sql and
-#                                supabase/migration_v10.sql once)
+#                                also run supabase/migration_v9.sql,
+#                                supabase/migration_v10.sql, and optionally
+#                                supabase/migration_v11.sql once)
 
 [build]
   command = "npm run build"

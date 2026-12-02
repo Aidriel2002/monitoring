@@ -1,8 +1,14 @@
 import { NextResponse, after } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
-import { diskGet, diskSet } from "@/lib/disk-cache";
 import { durableLoad, durableSave } from "@/lib/dashboard-cache";
+import {
+  loadOutageStarts,
+  saveOutageStarts,
+  seedOutageStartsFromPrev,
+  seedOutageStartsFromLegacyDisk,
+  reconcileOutageStarts,
+} from "@/lib/outage-store";
 import {
   getProjects,
   fetchProjectTree,
@@ -41,35 +47,6 @@ const warnLogsByGroup = new Map<
   number,
   { rows: RuijieWarnLog[]; fetchedAt: number; offlineCount: number }
 >();
-
-/**
- * Outage starts for sites with no readable per-device history: shared
- * projects from tenants this account cannot query (device list → code 5,
- * warn log → empty) only expose on/off counts, never a timestamp. Remember
- * when the outage was first observed instead — persisted so restarts and
- * rate-limit holds don't reset every site's offline-days clock.
- */
-const OUTAGE_DISK_KEY = "outage-starts:v1";
-/** An entry unseen for this long is treated as a closed, previous outage. */
-const OUTAGE_ENTRY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const outageStarts = new Map<
-  number,
-  { startedAt: number; lastSeenAt: number }
->();
-let outageStartsLoaded = false;
-
-function loadOutageStarts(): void {
-  if (outageStartsLoaded) return;
-  outageStartsLoaded = true;
-  try {
-    const rows = diskGet<[number, { startedAt: number; lastSeenAt: number }][]>(
-      OUTAGE_DISK_KEY
-    );
-    if (rows) for (const [groupId, entry] of rows) outageStarts.set(groupId, entry);
-  } catch {
-    // unreadable entry — start empty; the next build re-seeds it
-  }
-}
 
 /** Oldest known outage start from real device rows (0 = no data). */
 function oldestOfflineFromDevices(devices: RuijieDevice[]): number {
@@ -188,7 +165,10 @@ function warnLogsToDevices(
   offlineCount: number
 ): RuijieDevice[] {
   const groupLogs = logs.filter(
-    (l) => l.groupId === groupId && l.warnEntityType === "DEVICE" && l.sn
+    (l) =>
+      (l.groupId === groupId || l.buildId === groupId) &&
+      l.warnEntityType === "DEVICE" &&
+      l.sn
   );
   if (groupLogs.length === 0 || offlineCount <= 0) return [];
 
@@ -235,6 +215,27 @@ function warnLogsToDevices(
       staActiveNums: 0,
       softwareVersion: "",
     }));
+}
+
+/** Fallback real outage timestamp from building-level warn logs (0 = none). */
+function warnLogBuildingTimestamp(
+  logs: RuijieWarnLog[],
+  groupId: number
+): number {
+  const buildingLogs = logs.filter(
+    (l) =>
+      (l.groupId === groupId || l.buildId === groupId) &&
+      l.warnEntityType === "BUILDING"
+  );
+  if (buildingLogs.length === 0) return 0;
+  const active = buildingLogs
+    .filter((l) => !l.isEliminate && l.createTime > 0)
+    .map((l) => l.createTime);
+  if (active.length > 0) return Math.min(...active);
+  const eliminated = buildingLogs
+    .filter((l) => l.isEliminate && l.eliminateTime > 0)
+    .map((l) => l.eliminateTime);
+  return eliminated.length > 0 ? Math.max(...eliminated) : 0;
 }
 
 /** Healthy payload matches the 10m status cycle; limited/degraded re-seat to 15s. */
@@ -284,7 +285,12 @@ async function runRebuild(
   userId: string,
   cacheKey: string,
   creds: CredentialRow[],
-  opts: { forceGeo?: boolean; prev?: DashboardPayload }
+  opts: {
+    forceGeo?: boolean;
+    prev?: DashboardPayload;
+    /** Previous durable payload (even if past UI stale cutoff) solely for outage-start seeding. */
+    seedPrev?: DashboardPayload;
+  }
 ): Promise<DashboardPayload> {
   const existing = activeRebuilds.get(cacheKey);
   if (existing && Date.now() - existing.startedAt < REBUILD_ABANDON_MS) {
@@ -294,9 +300,10 @@ async function runRebuild(
   const startedAt = Date.now();
   const tracked = (async () => {
     const started = Date.now();
-    const fresh = await buildDashboard(creds, {
+    const fresh = await buildDashboard(userId, creds, {
       forceGeo: opts.forceGeo,
       prev: opts.prev,
+      seedPrev: opts.seedPrev,
     });
     const healthy =
       !fresh.degraded && (fresh.rateLimitedCredentials || []).length === 0;
@@ -473,6 +480,10 @@ export async function GET(request: Request) {
       pendingRebuild = runRebuild(user.id, cacheKey, credRows, {
         forceGeo: forceStatus,
         prev: payload || lastResort,
+        // Always pass the durable payload (even past the 6h UI staleness cap)
+        // for outage-start seeding so reopening the site after an overnight or
+        // weekend gap never resets received projects' offline timestamps.
+        seedPrev: payload || lastResort || durable?.payload,
       });
 
       if (!payload) {
@@ -791,8 +802,13 @@ function applyLiveRateLimits(
 }
 
 async function buildDashboard(
+  userId: string,
   creds: CredentialRow[],
-  opts?: { forceGeo?: boolean; prev?: DashboardPayload }
+  opts?: {
+    forceGeo?: boolean;
+    prev?: DashboardPayload;
+    seedPrev?: DashboardPayload;
+  }
 ): Promise<DashboardPayload> {
     const allProjects: ProjectWithDevices[] = [];
     const allOfflineDevices: OfflineDevice[] = [];
@@ -922,11 +938,16 @@ async function buildDashboard(
       }
       fleetByCred.set(cred.id, fleet);
       for (const d of fleet) {
-        const list = fleetByGroup.get(d.groupId) || [];
-        if (!list.some((x) => x.serialNumber === d.serialNumber)) list.push(d);
-        fleetByGroup.set(d.groupId, list);
+        for (const gid of d.buildingId && d.buildingId !== d.groupId
+          ? [d.groupId, d.buildingId]
+          : [d.groupId]) {
+          const list = fleetByGroup.get(gid) || [];
+          if (!list.some((x) => x.serialNumber === d.serialNumber)) list.push(d);
+          fleetByGroup.set(gid, list);
+        }
       }
     }
+    const buildingWarnTimeByGroup = new Map<number, number>();
 
     // Lazy per-group warn logs — only fetched for shared projects that need
     // device identity. The global warnlog list is capped (5 pages), so groups
@@ -1048,6 +1069,17 @@ async function buildDashboard(
           if (offlineCount > 0) {
             devices = fleetByGroup.get(rp.groupId) || [];
             if (devices.length === 0) {
+              for (const dt of rp.devTypeDetail || []) {
+                if (dt.buildingId && dt.buildingId !== rp.groupId) {
+                  const byBuilding = fleetByGroup.get(dt.buildingId);
+                  if (byBuilding?.length) {
+                    devices = byBuilding;
+                    break;
+                  }
+                }
+              }
+            }
+            if (devices.length === 0) {
               const logs = await loadWarnLogsForGroup(
                 rp.groupId,
                 offlineCount,
@@ -1055,6 +1087,12 @@ async function buildDashboard(
               );
               devices = warnLogsToDevices(logs, rp.groupId, offlineCount);
               devicesFromWarnLog = devices.length > 0;
+              if (devices.length === 0) {
+                const buildingTs = warnLogBuildingTimestamp(logs, rp.groupId);
+                if (buildingTs > 0) {
+                  buildingWarnTimeByGroup.set(rp.groupId, buildingTs);
+                }
+              }
             }
           }
 
@@ -1376,61 +1414,51 @@ async function buildDashboard(
 
     // Offline day / time: sites with readable devices take it from their
     // oldest device's lastOnline. Shared projects from tenants this account
-    // cannot query expose only counts — device list → code 5, warn log →
-    // empty — so fall back to the first build that observed the outage.
-    // Persisted (24h freshness) so restarts and rate-limit holds don't reset
-    // every shared site's offline-days clock.
-    loadOutageStarts();
-    // The disk map above is per-instance and ephemeral on Netlify — a cold
-    // start would reset every aggregate-only site's clock to "now". Re-seed
-    // from the previous payload (memory or durable Supabase copy) which
-    // already carries each site's tracked oldestOffline.
-    if (opts?.prev?.projects?.length) {
-      for (const prevP of opts.prev.projects) {
-        if (!outageStarts.has(prevP.groupId) && prevP.oldestOffline) {
-          outageStarts.set(prevP.groupId, {
-            startedAt: prevP.oldestOffline,
-            lastSeenAt: Date.now(),
-          });
-        }
-      }
-    }
+    // cannot query expose only counts (device list → code 5, warn log → empty)
+    // — track when the outage was first observed in a durable Supabase store
+    // independent of `dashboard_cache`, so cold starts, browser reopens,
+    // overnight/weekend gaps, and cache clears never reset offline durations.
     const observedAt = Date.now();
-    let outageDirty = false;
+    const { map: outageStarts, lastSyncedAt } = await loadOutageStarts(userId);
+    const seedSource = opts?.seedPrev || opts?.prev;
+    seedOutageStartsFromPrev(
+      outageStarts,
+      seedSource?.projects?.map((prevP) => ({
+        groupId: prevP.groupId,
+        offlineCount: prevP.offlineCount,
+        oldestOffline: prevP.oldestOffline,
+        hasDeviceLastOnline: oldestOfflineFromDevices(prevP.devices || []) > 0,
+      })),
+      seedSource?.builtAt,
+      lastSyncedAt
+    );
+    seedOutageStartsFromLegacyDisk(outageStarts, observedAt, lastSyncedAt);
+
+    const { resolved, removedGroupIds, dirty } = reconcileOutageStarts(
+      outageStarts,
+      allProjects.map((p) => {
+        const fromDevices = oldestOfflineFromDevices(p.devices);
+        const fromBuildingWarn = buildingWarnTimeByGroup.get(p.groupId) || 0;
+        const derivedOldestOffline =
+          fromDevices > 0 ? fromDevices : fromBuildingWarn;
+        return {
+          groupId: p.groupId,
+          totalCount: p.totalCount,
+          offlineCount: p.offlineCount,
+          derivedOldestOffline,
+        };
+      }),
+      observedAt
+    );
+
     for (const p of allProjects) {
-      if (p.totalCount <= 0) continue;
-      if (p.offlineCount <= 0) {
-        if (outageStarts.delete(p.groupId)) outageDirty = true;
-        continue;
-      }
-      const derived = oldestOfflineFromDevices(p.devices);
-      if (derived > 0) {
-        // A stale entry (unseen > 24h) belongs to a previous, already-closed
-        // outage — its recovery was simply never observed. Drop it instead
-        // of letting it wrongly extend the current outage's start.
-        const entry = outageStarts.get(p.groupId);
-        const known =
-          entry && observedAt - entry.lastSeenAt < OUTAGE_ENTRY_MAX_AGE_MS
-            ? entry.startedAt
-            : undefined;
-        // Keep the OLDEST continuous outage start: a device rebooting (its
-        // lastOnline moving forward) must not shrink the site's downtime
-        // while another device has been down longer.
-        const startedAt = known && known < derived ? known : derived;
-        outageStarts.set(p.groupId, { startedAt, lastSeenAt: observedAt });
-        p.oldestOffline = startedAt;
-      } else {
-        const known = outageStarts.get(p.groupId);
-        const startedAt =
-          known && observedAt - known.lastSeenAt < OUTAGE_ENTRY_MAX_AGE_MS
-            ? known.startedAt
-            : observedAt;
-        outageStarts.set(p.groupId, { startedAt, lastSeenAt: observedAt });
-        p.oldestOffline = startedAt;
-      }
-      outageDirty = true;
+      const oldest = resolved.get(p.groupId);
+      if (oldest) p.oldestOffline = oldest;
     }
-    if (outageDirty) diskSet(OUTAGE_DISK_KEY, [...outageStarts]);
+
+    if (dirty || lastSyncedAt === 0) {
+      await saveOutageStarts(userId, outageStarts, removedGroupIds, observedAt);
+    }
 
     // Aggregate-only shared rows inherit the site's outage start so the
     // Offline Devices panel shows offline days / exact time like real rows.
