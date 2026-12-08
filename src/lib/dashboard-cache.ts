@@ -87,6 +87,23 @@ export async function durableClear(userId: string): Promise<void> {
   }
 }
 
+/**
+ * Mark the durable payload as expired without deleting it, so the next
+ * `/api/dashboard` load triggers a fresh rebuild while still keeping the old
+ * payload as a `lastResort` fallback if Ruijie fails or rate-limits.
+ */
+export async function durableMarkStale(userId: string): Promise<void> {
+  try {
+    const sb = getSupabaseServiceRole();
+    await sb
+      .from(TABLE)
+      .update({ built_at: "1970-01-01T00:00:00.000Z" })
+      .eq("user_id", userId);
+  } catch {
+    // best-effort
+  }
+}
+
 /** Last Telegram report fingerprint for this user (null = never sent). */
 export async function notifiedHashGet(userId: string): Promise<string | null> {
   try {

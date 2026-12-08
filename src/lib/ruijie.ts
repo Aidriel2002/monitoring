@@ -67,9 +67,11 @@ export function clearTokenCache(appId?: string) {
 export async function getRuijieToken(
   creds: RuijieCredentials
 ): Promise<string> {
-  const baseUrl = creds.baseUrl || DEFAULT_BASE_URL;
-  const bootstrapToken = creds.bootstrapToken || DEFAULT_BOOTSTRAP_TOKEN;
-  const cacheKey = `${baseUrl}:${creds.appId}`;
+  const baseUrl = (creds.baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
+  const bootstrapToken = (creds.bootstrapToken || DEFAULT_BOOTSTRAP_TOKEN).trim();
+  const appId = creds.appId.trim();
+  const secret = creds.secret.trim();
+  const cacheKey = `${baseUrl}:${appId}`;
 
   const cached = tokenCache.get(cacheKey);
   if (cached && Date.now() < cached.expiry) {
@@ -82,13 +84,13 @@ export async function getRuijieToken(
 
   const response = await throttledFetch(
     creds,
-    `${baseUrl}/service/api/oauth20/client/access_token?token=${bootstrapToken}`,
+    `${baseUrl}/service/api/oauth20/client/access_token?token=${encodeURIComponent(bootstrapToken)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        appid: creds.appId,
-        secret: creds.secret,
+        appid: appId,
+        secret,
       }),
     }
   );
@@ -105,8 +107,12 @@ export async function getRuijieToken(
   if (data.code !== 0 || !token) {
     // Clear stale cache on auth failure
     tokenCache.delete(cacheKey);
+    const hint =
+      data.code === 1
+        ? " — verify App ID, Secret, and Bootstrap Token have no typos or extra spaces, and check that the app is enabled in Ruijie Cloud"
+        : "";
     throw new Error(
-      `Ruijie auth failed (code ${data.code}): ${data.msg || JSON.stringify(data)}`
+      `Ruijie auth failed (code ${data.code}): ${data.msg || JSON.stringify(data)}${hint}`
     );
   }
 
@@ -115,7 +121,7 @@ export async function getRuijieToken(
     expiry: Date.now() + (expiresIn || 3600) * 1000 - 60000,
   });
 
-  traceCall(`TOKEN ${creds.appId}`);
+  traceCall(`TOKEN ${appId}`);
   return token;
 }
 
@@ -143,7 +149,8 @@ const cooldownUntil = new Map<string, number>();
 const RATE_LIMIT_COOLDOWN_MS = 120_000;
 
 function credKey(creds: RuijieCredentials): string {
-  return `${creds.baseUrl || DEFAULT_BASE_URL}:${creds.appId}`;
+  const baseUrl = (creds.baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
+  return `${baseUrl}:${creds.appId.trim()}`;
 }
 
 function isCoolingDown(creds: RuijieCredentials): number {
@@ -602,6 +609,7 @@ interface DeviceStore {
 }
 
 const deviceStores = new Map<string, DeviceStore>();
+const forcedStatusRefresh = new Set<string>();
 
 interface PersistedDeviceStore {
   meta: [string, DeviceMeta][];
@@ -613,7 +621,7 @@ function deviceStoreDiskKey(key: string): string {
   return `device-store:${key}`;
 }
 
-function persistDeviceStore(store: DeviceStore): void {
+function persistDeviceStore(store: DeviceStore): Promise<void> {
   const payload: PersistedDeviceStore = {
     meta: [...store.meta],
     status: [...store.status],
@@ -626,7 +634,7 @@ function persistDeviceStore(store: DeviceStore): void {
   diskSet(memKey, payload);
   // Durable Supabase copy — Netlify's filesystem is read-only/ephemeral, so
   // without it every cold start loses the inventory and drops all owned sites.
-  deviceStoreDbSet(store.key, payload);
+  return deviceStoreDbSet(store.key, payload);
 }
 
 const DEVICE_STORE_TABLE = "device_stores";
@@ -652,21 +660,18 @@ async function deviceStoreDbGet(
   }
 }
 
-/** Fire-and-forget upsert — the in-memory/disk layers already cover this call. */
-function deviceStoreDbSet(key: string, payload: PersistedDeviceStore): void {
+/** Await durable upsert so serverless instances never drop device store updates. */
+async function deviceStoreDbSet(
+  key: string,
+  payload: PersistedDeviceStore
+): Promise<void> {
   try {
     const sb = getSupabaseServiceRole();
-    void Promise.resolve(
-      sb
-        .from(DEVICE_STORE_TABLE)
-        .upsert({
-          key,
-          store: payload,
-          stored_at: new Date().toISOString(),
-        })
-    )
-      .then(() => undefined)
-      .catch(() => undefined);
+    await sb.from(DEVICE_STORE_TABLE).upsert({
+      key,
+      store: payload,
+      stored_at: new Date().toISOString(),
+    });
   } catch {
     // env not ready / table missing — ignore, memory + disk still hold it
   }
@@ -720,7 +725,10 @@ function mergeStore(store: DeviceStore): RuijieDevice[] {
   return out;
 }
 
-function applyFleetToStore(store: DeviceStore, fleet: RuijieDevice[]): void {
+async function applyFleetToStore(
+  store: DeviceStore,
+  fleet: RuijieDevice[]
+): Promise<void> {
   const seen = new Set<string>();
   for (const d of fleet) {
     const { meta, status } = splitDevice(d);
@@ -731,27 +739,17 @@ function applyFleetToStore(store: DeviceStore, fleet: RuijieDevice[]): void {
   for (const sn of store.status.keys()) {
     if (!seen.has(sn)) store.status.delete(sn);
   }
-  store.statusCheckedAt = Date.now();
-  persistDeviceStore(store);
-}
-
-/** Status-only cycle: touch online/offline for known SNs; no adds/removes. */
-function applyFleetStatusOnly(store: DeviceStore, fleet: RuijieDevice[]): void {
-  for (const d of fleet) {
-    if (!store.meta.has(d.serialNumber)) continue;
-    store.status.set(d.serialNumber, {
-      onlineStatus: d.onlineStatus,
-      lastOnline: d.lastOnline,
-    });
+  for (const sn of store.meta.keys()) {
+    if (!seen.has(sn)) store.meta.delete(sn);
   }
   store.statusCheckedAt = Date.now();
-  persistDeviceStore(store);
+  await persistDeviceStore(store);
 }
 
 function isStatusFresh(store: DeviceStore): boolean {
   return (
     store.statusCheckedAt > 0 &&
-    Date.now() - store.statusCheckedAt < TTL_DEVICE_STATUS_MS &&
+    Date.now() - store.statusCheckedAt < TTL_DEVICE_STATUS_MS - 15_000 &&
     store.meta.size > 0
   );
 }
@@ -761,11 +759,12 @@ export function hasDeviceInventory(creds: RuijieCredentials): boolean {
   return getDeviceStore(creds).meta.size > 0;
 }
 
-/** Reset the 100m status window (dashboard Refresh). */
+/** Reset the 10m status window (dashboard Refresh / countdown sync). */
 export function invalidateDeviceStatus(creds: RuijieCredentials): void {
   const key = credKey(creds);
   const store = getDeviceStore(creds);
   store.statusCheckedAt = 0;
+  forcedStatusRefresh.add(key);
   cacheClear(`fleet-raw:${key}`);
   cacheClear(`received:${key}`);
   cacheClear(`warns:${key}`);
@@ -828,39 +827,47 @@ export async function refreshCredentialInventory(
 
 /** Raw fleet pages with dedupe / failure backoff / stale-on-error. */
 async function fetchFleetRaw(
-  creds: RuijieCredentials
+  creds: RuijieCredentials,
+  knownRootId?: number
 ): Promise<CacheFetchResult<RuijieDevice[]>> {
   const result = await cacheFetchDetailed<RuijieDevice[]>(
     `fleet-raw:${credKey(creds)}`,
     TTL_DEVICE_META_MS,
     async () => {
-      const treeData = await fetchGroupTreeRaw(creds);
+      let rootId = knownRootId;
+      let hasTopLevel = knownRootId !== undefined;
+      let rootIsZero = knownRootId === 0;
 
-      if (treeData.code !== 0 || !treeData.groups) {
-        throw new Error(
-          `Failed to fetch group tree (code ${treeData.code}): ${treeData.msg}`
-        );
+      if (rootId === undefined) {
+        const treeData = await fetchGroupTreeRaw(creds);
+
+        if (treeData.code !== 0 || !treeData.groups) {
+          throw new Error(
+            `Failed to fetch group tree (code ${treeData.code}): ${treeData.msg}`
+          );
+        }
+
+        // Resolve root: explicit non-zero id, else single wrapper child, else
+        // account root 0 when top-level groups hang directly off "dumy".
+        const g = treeData.groups;
+        const wrapperIds = (g.subGroups || [])
+          .map((s) => s.groupId)
+          .filter((id): id is number => Boolean(id));
+        hasTopLevel = (g.subGroups || []).length > 0;
+        rootIsZero = g.groupId === 0;
+        rootId =
+          treeData.groupId ||
+          treeData.rootGroupId ||
+          g.groupId ||
+          (wrapperIds.length === 1 ? wrapperIds[0] : 0);
+
+        // Root 0 with several direct children (no ROOT wrapper) — fleet via 0.
+        if (!rootId && hasTopLevel && rootIsZero) {
+          rootId = 0;
+        }
       }
 
-      // Resolve root: explicit non-zero id, else single wrapper child, else
-      // account root 0 when top-level groups hang directly off "dumy".
-      const g = treeData.groups;
-      const wrapperIds = (g.subGroups || [])
-        .map((s) => s.groupId)
-        .filter((id): id is number => Boolean(id));
-      const hasTopLevel = (g.subGroups || []).length > 0;
-      let rootId =
-        treeData.groupId ||
-        treeData.rootGroupId ||
-        g.groupId ||
-        (wrapperIds.length === 1 ? wrapperIds[0] : 0);
-
-      // Root 0 with several direct children (no ROOT wrapper) — fleet via 0.
-      if (!rootId && hasTopLevel && g.groupId === 0) {
-        rootId = 0;
-      }
-
-      if (!rootId && !(hasTopLevel && g.groupId === 0)) {
+      if (!rootId && !(hasTopLevel && rootIsZero)) {
         // Empty root would make a useless call; surface as failure so callers
         // don't treat "no fleet" as "zero devices" forever.
         throw new Error("Could not resolve Ruijie root groupId for fleet fetch");
@@ -913,52 +920,51 @@ async function fetchFleetRaw(
  */
 export async function getFleetDevices(
   creds: RuijieCredentials,
-  opts?: { mode?: "status" | "meta" }
+  opts?: { mode?: "status" | "meta"; rootGroupId?: number; force?: boolean }
 ): Promise<RuijieDevice[]> {
   const mode = opts?.mode ?? "status";
+  const key = credKey(creds);
   const store = getDeviceStore(creds);
+  const forceRefresh = opts?.force || forcedStatusRefresh.delete(key);
 
   // Cold instance with an empty store (Netlify: memory died, disk is
   // read-only) — hydrate from the durable Supabase copy before deciding the
   // store has no inventory. Without this every owned site got totalCount 0
   // and vanished from the dashboard after a refresh.
   if (store.meta.size === 0) {
-    const durable = await deviceStoreDbGet(credKey(creds));
+    const durable = await deviceStoreDbGet(key);
     if (durable?.meta?.length) {
       store.meta = new Map(durable.meta);
       store.status = new Map(durable.status);
-      store.statusCheckedAt = durable.statusCheckedAt || 0;
+      store.statusCheckedAt = forceRefresh ? 0 : durable.statusCheckedAt || 0;
       // Rehydrate the local layers so later calls skip the DB round-trip.
       cacheSet(deviceStoreDiskKey(store.key), durable, TTL_DEVICE_META_MS);
     }
   }
 
-  if (mode === "status" && isStatusFresh(store)) {
+  if (mode === "status" && !forceRefresh && isStatusFresh(store)) {
     return mergeStore(store);
   }
 
   // Live check must not reuse a long-lived raw snapshot.
-  cacheClear(`fleet-raw:${credKey(creds)}`);
+  cacheClear(`fleet-raw:${key}`);
 
   try {
-    const { value: fleet, stale } = await fetchFleetRaw(creds);
+    const { value: fleet, stale } = await fetchFleetRaw(
+      creds,
+      opts?.rootGroupId
+    );
     // Stale-on-error must not mark status as freshly checked.
     if (!stale) {
-      // An empty store (cold start with no durable copy yet) must build the
-      // full inventory — returning [] made every owned site vanish from the
-      // dashboard until someone pressed Sync devices. The fleet call cost is
-      // identical to a status refresh.
-      if (mode === "meta" || store.meta.size === 0) {
-        applyFleetToStore(store, fleet);
-      } else {
-        // Status cycle: online/offline only — never write name/IP/meta.
-        applyFleetStatusOnly(store, fleet);
-      }
+      // Always sync membership + status from a healthy fleet response so
+      // replaced/removed devices (like a swapped router) update immediately
+      // on auto-sync without needing a manual Settings -> Sync devices click.
+      await applyFleetToStore(store, fleet);
     } else if (
       store.status.size === 0 &&
       (mode === "meta" || store.meta.size === 0)
     ) {
-      applyFleetToStore(store, fleet);
+      await applyFleetToStore(store, fleet);
       store.statusCheckedAt = Date.now() - TTL_DEVICE_STATUS_MS;
     }
     if (store.meta.size > 0 && store.status.size > 0) return mergeStore(store);
@@ -1092,7 +1098,7 @@ export async function getWarnLogs(
  * to the group and is the only open-API source of lastOnline for shared
  * projects, whose device list is denied (code 5).
  */
-const WARN_LOG_GROUP_MAX_PAGES = 3; // newest 150 rows are enough for identity
+const WARN_LOG_GROUP_MAX_PAGES = 1; // newest 50 rows are enough for identity/outage time
 
 export async function getWarnLogsForGroup(
   creds: RuijieCredentials,

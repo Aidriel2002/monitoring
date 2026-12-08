@@ -5,6 +5,7 @@ import { durableLoad } from "@/lib/dashboard-cache";
 import { parseProjectsCache } from "@/lib/projects-cache";
 import type { ProjectTreeNode } from "@/lib/ruijie";
 import { normalizePhone } from "@/lib/notify";
+import { inferRegion10Province } from "@/lib/geo";
 
 async function getUser(request: Request) {
   const cookieHeader = request.headers.get("cookie") || "";
@@ -62,17 +63,9 @@ const REGION10_PROVINCES = [
   "Misamis Oriental",
 ];
 
-/** Infer a province from a project label like "BUKIDNON_LAKE_APO". */
+/** Infer a province from a project label (delegates to Region 10 resolver). */
 function inferProvinceFromName(name: string): string | null {
-  const normalized = name
-    .replace(/_/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-  for (const province of REGION10_PROVINCES) {
-    if (normalized.startsWith(province.toLowerCase())) return province;
-  }
-  return null;
+  return inferRegion10Province(name);
 }
 
 /** A dropdown "project": a group folder (or the whole credential) whose

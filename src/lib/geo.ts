@@ -117,6 +117,17 @@ function extractProvince(data: BigDataCloudResponse): string | null {
     if (desc.includes("province") && a.name) return a.name;
   }
 
+  // Highly Urbanized Cities (HUCs) in Region X do not carry a "province of
+  // the Philippines" entry in BigDataCloud — map them to their geographic
+  // province so sites like OJT (Iligan) or CDO never fall back to Unknown.
+  const cityNames = admin.map((a) => (a.name || "").toLowerCase());
+  if (cityNames.some((n) => n === "iligan" || n === "iligan city")) {
+    return "Lanao del Norte";
+  }
+  if (cityNames.some((n) => n === "cagayan de oro" || n === "cagayan de oro city")) {
+    return "Misamis Oriental";
+  }
+
   // Never fall back to country name — "Philippines" is not a province badge.
   return null;
 }
@@ -228,7 +239,7 @@ export function isValidSiteGeo(
  * prefers municipality tokens so Nominatim hits on query #1 when possible.
  */
 const FACILITY_NOISE =
-  /\b(HALL|HOSPITAL|HOSP|HOS|COLLEGE|SCHOOL|PARK|SHC|RHU|CAPITOL|PROV|PROVINCIAL|MUN|MUNICIPAL|CITY|BRGY|BARANGAY|PUBLIC|PRIVATE|CENTER|CENTRE|TERMINAL|MARKET|COVERED|COURT|GYM|STADIUM|FALLS|SPRING|POOL|RUINS|CHURCH|WING|BUILDING|ADMIN|LIBRARY|TRAINING|TESDA|AIRPORT|ARRIVAL|DEPARTURE|PAROLA|ISLAND|PORT|VIEW|DECK|DIAGNOSTIC|MEDICAL|MED|HEALTH|HEALT|UNIT|SITE|NODE|DATA|STO|NIÑO|NINO|COLD|SUPER|BUSINESS|RURAL|GENERAL|GEN|OLD|NEW|WHITE|SUNKEN|ARDENT|FREEDOM|OWAKAN|AQUINO|NINOY)\b/gi;
+  /\b(HALL|HOSPITAL|HOSP|HOS|COLLEGE|SCHOOL|PARK|SHC|RHU|CAPITOL|PROV|PROVINCIAL|MUN|MUNICIPAL|CITY|BRGY|BARANGAY|PUBLIC|PRIVATE|CENTER|CENTRE|TERMINAL|MARKET|MKT|COVERED|COURT|GYM|STADIUM|FALLS|SPRING|POOL|RUINS|CHURCH|WING|BUILDING|BLDG|ADMIN|LIBRARY|TRAINING|TESDA|AIRPORT|ARRIVAL|DEPARTURE|PAROLA|ISLAND|PORT|VIEW|DECK|DIAGNOSTIC|MEDICAL|MED|HEALTH|HEALT|UNIT|SITE|NODE|DATA|STO|NIÑO|NINO|COLD|SUPER|BUSINESS|RURAL|GENERAL|GEN|OLD|NEW|WHITE|SUNKEN|ARDENT|FREEDOM|OWAKAN|AQUINO|NINOY|CONVENTION|PLAZA|HOTEL|ANNEX|TRADE|TRIBAL|SCH|NHS|CES|CS|ES|IS|HS|IBT|DTC)\b/gi;
 
 const PROVINCE_HINTS: Array<{
   re: RegExp;
@@ -246,13 +257,17 @@ const PROVINCE_HINTS: Array<{
     province: "Misamis Occidental",
     bbox: [7.9, 123.3, 8.8, 124.5],
   },
+  {
+    re: /\bMIS\s*OR\b/i,
+    province: "Misamis Oriental",
+    bbox: [8.1, 124.2, 9.2, 125.3],
+  },
   // PFIAPSC sites are Camiguin provincial projects.
   { re: /^PFIAPSC\b/i, province: "Camiguin", bbox: [9.0, 124.4, 9.4, 125.1] },
-  // PICS spans Northern Mindanao (Lanao / MisOr / CDO) — scoped + bbox so the
-  // runtime passes match what scripts/warm-geocode.mjs writes into the cache.
+  // PICS / DICT shared sites span Region X (Northern Mindanao).
   {
-    re: /^DICT\s*PICS\b/i,
-    bbox: [7.3, 123.4, 9.3, 125.5],
+    re: /^(DICT|PICS)[\s_-]*(PICS|MUN[\s_-]*B)\b/i,
+    bbox: [7.3, 123.3, 9.5, 125.6],
     region: "Northern Mindanao",
   },
   {
@@ -270,6 +285,214 @@ const PROVINCE_HINTS: Array<{
     bbox: [7.95, 123.9, 8.35, 124.45],
   },
 ];
+
+/**
+ * Deterministic Region 10 (Northern Mindanao) province lookup by site name
+ * (and optional coordinates). Resolves shared sites whose Ruijie API denies
+ * group geo, HUCs like Iligan/CDO, and sites waiting on Nominatim rate limits.
+ */
+export function inferRegion10Province(
+  name: string,
+  latitude?: number | null,
+  longitude?: number | null
+): string | null {
+  const s = name.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim().toUpperCase();
+
+  // 1. Explicit province prefixes / tokens
+  if (/^BUKIDNON\b/.test(s)) return "Bukidnon";
+  if (/^(PFIAPSC|CAMIGUIN)\b|\bCAMIGUIN\b/.test(s)) return "Camiguin";
+  if (/\bMIS\s*OR\b|\bMISAMIS\s+ORIENTAL\b/.test(s)) return "Misamis Oriental";
+  if (/\bMIS\s*(OCC|OC)\b|\bMISAMIS\s+OCCIDENTAL\b/.test(s)) {
+    return "Misamis Occidental";
+  }
+  if (/\bLANAO\s+DEL\s+NORTE\b/.test(s)) return "Lanao del Norte";
+
+  // 2. Prefix-disambiguated names (municipalities that exist in 2+ Region X provinces)
+  if (/^(DICT|PICS)\s+PICS\s+(TAGOLOAN|MAGSAYSAY|KAUSWAGAN)\b/.test(s)) {
+    return "Lanao del Norte";
+  }
+  if (/^DICT\s+PHASE\s*\d+\s+KAUSWAGAN\b/.test(s)) return "Lanao del Norte";
+  if (/^PICS\s+MUN\s+B\s+KAUSWAGAN\b/.test(s)) return "Misamis Oriental";
+  if (/^DICT\s+PHASE\s*\d+\s+(TAGOLOAN|MAGSAYSAY)\b/.test(s)) {
+    return "Misamis Oriental";
+  }
+
+  // 3. Unique Region X municipalities, cities, barangays, and known public sites
+  if (
+    /\b(GUINSILIBAN|MAHINOG|TUPSAN|MAMBAJAO|YUMBING|LAWIGAN|BURA|CATARMAN|SAGAY)\b/.test(
+      s
+    )
+  ) {
+    return "Camiguin";
+  }
+
+  if (
+    /\b(MAIGO|TUBOD|MARANDING|LALA|BALO\s*I|BALOI|LINAMON|MCC|TEOFILA|KAPATAGAN|BACOLOD|BAROY|KOLAMBUGAN|MATUNGAO|MUNAI|NUNUNGAN|PANTAORAGAT|PANTAO\s+RAGAT|PANTAR|POONA|SALVADOR|SAPAD|SND|SULTAN\s+NAGA\s+DIMAPORO|TANKAL|TANGCAL|ACELO|ACERO|EFEMHS|ICNHS|TOMAS\s+CABILI|SUAREZ|FISHERIES|PALAO|MARIA\s+CRISTINA|ILIGAN)\b/.test(
+      s
+    )
+  ) {
+    return "Lanao del Norte";
+  }
+
+  if (
+    /\b(TALAKAG|ALAE|MANOLO\s+FORTICH|LIBONA|CASISANG|VALENCIA|MINDANAO\s+TRIBAL|DON\s+CARLOS|MARAMAG|CMU|SUMILAO|ANAHAWON|MALAYBALAY|BAUNGON|CABANGLASAN|DAMULOG|DANGCAGAN|IMPASUG|KADINGILAN|KALILANGAN|KIBAWE|KITAOTAO|LANTAPAN|MALITBOG|PANGANTUCAN|QUEZON|SAN\s+FERNANDO)\b/.test(
+      s
+    )
+  ) {
+    return "Bukidnon";
+  }
+
+  if (
+    /\b(MALORO|TANGUB|CLARIN|TUDELA|SINACABAN|PANAON|ALORAN|SIBUGON|CALAMBA|OZAMIS|OZAMIZ|LAO\s*MCGH|OROQUIETA|OROQUITA|BALIANGAO|BONIFACIO|CONCEPCION|DON\s+VIC|DON\s+VICTORIANO|JIMENEZ|LOPEZ\s+JAENA|PLARIDEL|SAPANG\s+DALAGA)\b/.test(
+      s
+    )
+  ) {
+    return "Misamis Occidental";
+  }
+
+  if (
+    /\b(WEST\s+CITY|BULUA|PEDRO\s*O|BALULANG|MACANHAN|UPPER\s+CARMEN|BAYABAS|BONBON|SAN\s+JUAN|MAGALLANES|PALAEZ|PELAEZ|GINGOOG|MANUEL\s+LUGOD|RESTITUTO|BRGY\s*18|ALUBIJID|OPOL|EL\s*SAL|EL\s+SALVADOR|KALABAYLABAY|TAGOLOAN|ST\.?\s*PAUL|CDO|CAMP\s+EVA|CAGAYAN\s+DE\s+ORO|NATUMOLAN|MOHON|VILLANUEVA|IMELDA|JASAAN|LUZ\s*BANZON|JAMPASON|SALAY|SUGBONGCOGON|BALINGOAN|TALISAYAN|TAGBOCBOC|CABUBUHAN|CABANTIAN|BALINGASAG|BINUANGAN|CLAVERIA|GITAGUM|INITAO|KINOGUITAN|LAGONGLONG|LAGUINDINGAN|LIBERTAD|LUGAIT|MANTICAO|MEDINA|NAAWAN)\b/.test(
+      s
+    )
+  ) {
+    return "Misamis Oriental";
+  }
+
+  // 4. Coordinate-based HUC fallback inside Region X (e.g. "OJT" in Iligan City)
+  if (
+    latitude != null &&
+    longitude != null &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude)
+  ) {
+    if (latitude >= 8.15 && latitude <= 8.32 && longitude >= 124.15 && longitude <= 124.35) {
+      return "Lanao del Norte";
+    }
+    if (latitude >= 8.38 && latitude <= 8.56 && longitude >= 124.55 && longitude <= 124.75) {
+      return "Misamis Oriental";
+    }
+  }
+
+  return null;
+}
+
+const REGION10_PLACE_COORDS: Array<{ re: RegExp; latitude: number; longitude: number }> = [
+  // Camiguin
+  { re: /\b(MAMBAJAO|YUMBING|TUPSAN)\b/, latitude: 9.2506, longitude: 124.7219 },
+  { re: /\b(CATARMAN|LAWIGAN|BURA)\b/, latitude: 9.1264, longitude: 124.6756 },
+  { re: /\bGUINSILIBAN\b/, latitude: 9.0975, longitude: 124.7850 },
+  { re: /\bMAHINOG\b/, latitude: 9.1547, longitude: 124.7878 },
+  { re: /\bSAGAY\b/, latitude: 9.1044, longitude: 124.7272 },
+  // Lanao del Norte & Iligan City
+  { re: /\b(ILIGAN|ICNHS|EFEMHS|ACELO|ACERO|TOMAS\s+CABILI|SUAREZ|FISHERIES|PALAO|MARIA\s+CRISTINA)\b/, latitude: 8.2280, longitude: 124.2452 },
+  { re: /\b(TUBOD|MCC|TEOFILA)\b/, latitude: 8.0539, longitude: 123.7908 },
+  { re: /\b(MARANDING|LALA)\b/, latitude: 7.9717, longitude: 123.7517 },
+  { re: /\bBALO\s*I\b|\bBALOI\b/, latitude: 8.1172, longitude: 124.2156 },
+  { re: /\bLINAMON\b/, latitude: 8.1856, longitude: 124.1628 },
+  { re: /\bKAPATAGAN\b/, latitude: 7.9014, longitude: 123.7717 },
+  { re: /\bMAIGO\b/, latitude: 8.1586, longitude: 123.9561 },
+  { re: /\bBACOLOD\b/, latitude: 8.1825, longitude: 124.0275 },
+  { re: /\bBAROY\b/, latitude: 8.0211, longitude: 123.7889 },
+  { re: /\bKOLAMBUGAN\b/, latitude: 8.1167, longitude: 123.9000 },
+  { re: /\bMATUNGAO\b/, latitude: 8.1286, longitude: 124.1561 },
+  { re: /\bMUNAI\b/, latitude: 7.9917, longitude: 124.0417 },
+  { re: /\bNUNUNGAN\b/, latitude: 7.8139, longitude: 123.9556 },
+  { re: /\bPANTAORAGAT\b|\bPANTAO\s+RAGAT\b/, latitude: 8.0231, longitude: 124.1753 },
+  { re: /\bPANTAR\b/, latitude: 8.0558, longitude: 124.2450 },
+  { re: /\bPOONA\b/, latitude: 8.1329, longitude: 124.1178 },
+  { re: /\bSALVADOR\b/, latitude: 7.9014, longitude: 123.8542 },
+  { re: /\bSAPAD\b/, latitude: 7.8458, longitude: 123.8365 },
+  { re: /\b(SND|SULTAN\s+NAGA\s+DIMAPORO)\b/, latitude: 7.7949, longitude: 123.7187 },
+  { re: /\b(TANKAL|TANGCAL)\b/, latitude: 7.9347, longitude: 124.0108 },
+  { re: /^(DICT|PICS)\s+PICS\s+TAGOLOAN\b/, latitude: 8.1167, longitude: 124.2833 },
+  { re: /^(DICT|PICS)\s+PICS\s+MAGSAYSAY\b/, latitude: 8.0408, longitude: 123.9306 },
+  { re: /^(DICT|PICS)\s+PICS\s+KAUSWAGAN\b|^DICT\s+PHASE\s*\d+\s+KAUSWAGAN\b/, latitude: 8.1917, longitude: 124.0889 },
+  // Misamis Oriental & Cagayan de Oro & Gingoog
+  { re: /\b(GINGOOG|SAN\s+JUAN|MAGALLANES|PALAEZ|PELAEZ|MANUEL\s+LUGOD|RESTITUTO|BRGY\s*18)\b/, latitude: 8.8210, longitude: 125.1003 },
+  { re: /\b(CDO|CAMP\s+EVA|CAGAYAN\s+DE\s+ORO|WEST\s+CITY|BULUA|PEDRO\s*O|BALULANG|MACANHAN|UPPER\s+CARMEN|BAYABAS|BONBON|PICS\s+MUN\s+B\s+KAUSWAGAN)\b/, latitude: 8.4542, longitude: 124.6319 },
+  { re: /\b(EL\s*SAL|EL\s+SALVADOR|KALABAYLABAY)\b/, latitude: 8.5628, longitude: 124.5228 },
+  { re: /\bALUBIJID\b/, latitude: 8.5692, longitude: 124.4744 },
+  { re: /\bOPOL\b/, latitude: 8.5231, longitude: 124.5722 },
+  { re: /\b(TAGOLOAN|NATUMOLAN|MOHON|ST\.?\s*PAUL)\b/, latitude: 8.5389, longitude: 124.7528 },
+  { re: /\b(VILLANUEVA|IMELDA)\b/, latitude: 8.5872, longitude: 124.7753 },
+  { re: /\b(JASAAN|LUZ\s*BANZON|JAMPASON)\b/, latitude: 8.6531, longitude: 124.7564 },
+  { re: /\bSALAY\b/, latitude: 8.8597, longitude: 124.7911 },
+  { re: /\bSUGBONGCOGON\b/, latitude: 8.9486, longitude: 124.7875 },
+  { re: /\bBALINGOAN\b/, latitude: 8.9994, longitude: 124.8469 },
+  { re: /\b(TALISAYAN|TAGBOCBOC)\b/, latitude: 9.0006, longitude: 124.8819 },
+  { re: /\b(MAGSAYSAY|CABUBUHAN|CABANTIAN)\b/, latitude: 9.0197, longitude: 125.1844 },
+  // Bukidnon
+  { re: /\b(MALAYBALAY|CASISANG)\b/, latitude: 8.1575, longitude: 125.1278 },
+  { re: /\bVALENCIA\b/, latitude: 7.9064, longitude: 125.0942 },
+  { re: /\b(MARAMAG|CMU|ANAHAWON|MINDANAO\s+TRIBAL)\b/, latitude: 7.7636, longitude: 125.0056 },
+  { re: /\b(MANOLO\s+FORTICH|ALAE)\b/, latitude: 8.3683, longitude: 124.8650 },
+  { re: /\bDON\s+CARLOS\b/, latitude: 7.6808, longitude: 124.9964 },
+  { re: /\bTALAKAG\b/, latitude: 8.2347, longitude: 124.6022 },
+  { re: /\bLIBONA\b/, latitude: 8.3372, longitude: 124.7375 },
+  { re: /\bSUMILAO\b/, latitude: 8.2886, longitude: 124.9483 },
+  // Misamis Occidental
+  { re: /\b(OZAMIS|OZAMIZ|LAO\s*MCGH)\b/, latitude: 8.1483, longitude: 123.8406 },
+  { re: /\b(OROQUIETA|OROQUITA)\b/, latitude: 8.4856, longitude: 123.8047 },
+  { re: /\b(TANGUB|MALORO)\b/, latitude: 8.0628, longitude: 123.7497 },
+  { re: /\bALORAN\b/, latitude: 8.4167, longitude: 123.8167 },
+  { re: /\bCALAMBA\b/, latitude: 8.5567, longitude: 123.6431 },
+  { re: /\bCLARIN\b/, latitude: 8.2039, longitude: 123.8586 },
+  { re: /\b(LOPEZ\s+JAENA|SIBUGON)\b/, latitude: 8.5500, longitude: 123.7667 },
+  { re: /\bPANAON\b/, latitude: 8.3611, longitude: 123.8431 },
+  { re: /\bSINACABAN\b/, latitude: 8.2833, longitude: 123.8333 },
+  { re: /\bTUDELA\b/, latitude: 8.2439, longitude: 123.8453 },
+];
+
+const REGION10_PROVINCE_CENTROIDS: Record<string, { latitude: number; longitude: number }> = {
+  Bukidnon: { latitude: 8.0515, longitude: 125.0938 },
+  Camiguin: { latitude: 9.1732, longitude: 124.7299 },
+  "Lanao del Norte": { latitude: 8.0405, longitude: 124.0176 },
+  "Misamis Occidental": { latitude: 8.3375, longitude: 123.7495 },
+  "Misamis Oriental": { latitude: 8.5046, longitude: 124.6220 },
+};
+
+/**
+ * Instant Region 10 municipality/province coordinates for sites whose Ruijie
+ * API lacks lat/lng and whose Nominatim lookup hasn't finished yet.
+ */
+export function fallbackRegion10Coords(siteName: string): SiteGeo | null {
+  const s = siteName.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim().toUpperCase();
+  for (const entry of REGION10_PLACE_COORDS) {
+    if (entry.re.test(s)) {
+      return { latitude: entry.latitude, longitude: entry.longitude };
+    }
+  }
+  const prov = inferRegion10Province(siteName);
+  if (prov && REGION10_PROVINCE_CENTROIDS[prov]) {
+    return REGION10_PROVINCE_CENTROIDS[prov];
+  }
+  return null;
+}
+
+const PROVINCE_BBOXES: Record<string, [number, number, number, number]> = {
+  Camiguin: [9.0, 124.5, 9.35, 124.9],
+  Bukidnon: [7.3, 124.4, 8.7, 125.5],
+  "Lanao del Norte": [7.6, 123.6, 8.45, 124.4],
+  "Misamis Occidental": [7.95, 123.4, 8.75, 123.95],
+  "Misamis Oriental": [8.25, 124.2, 9.1, 125.25],
+};
+
+export function isValidGeoForSite(
+  siteName: string,
+  latitude: number | null | undefined,
+  longitude: number | null | undefined
+): boolean {
+  if (!isValidSiteGeo(latitude, longitude)) return false;
+  const lat = latitude as number;
+  const lng = longitude as number;
+  const inferred = inferRegion10Province(siteName);
+  if (inferred && PROVINCE_BBOXES[inferred]) {
+    if (!inBbox(lat, lng, PROVINCE_BBOXES[inferred])) return false;
+  }
+  const hint = provinceHintFor(siteName);
+  if (hint && !inBbox(lat, lng, hint.bbox)) return false;
+  return true;
+}
 
 export function provinceHintFor(name: string): {
   province?: string;
@@ -295,9 +518,10 @@ function inBbox(
 
 export function siteNameQueries(name: string): string[] {
   const hint = provinceHintFor(name);
+  const inferredProv = inferRegion10Province(name);
   let s = name
     .replace(/_/g, " ")
-    // Common label typos / abbreviations in shared DICT sites.
+    // Common label typos / abbreviations in shared DICT / PICS sites.
     .replace(/\bOROQUITA\b/gi, "Oroquieta")
     .replace(/\bOZAMIS\b/gi, "Ozamiz")
     .replace(/\bS\.?\s*M\.?\s*LAO\b/gi, "Sagay")
@@ -305,7 +529,26 @@ export function siteNameQueries(name: string): string[] {
     .replace(/\bCDO\b/gi, "Cagayan de Oro")
     .replace(/\bEL\s*SAL\b/gi, "El Salvador")
     .replace(/\bS\.\s*PAUL\b/gi, "Saint Paul")
-    .replace(/\bJAMPASON\s*\.?\s*ES\b/gi, "Jampason");
+    .replace(/\bJAMPASON\s*\.?\s*ES\b/gi, "Jampason")
+    .replace(/\bSND\b/gi, "Sultan Naga Dimaporo")
+    .replace(/\bTANKAL\b/gi, "Tangcal")
+    .replace(/\bPANTAORAGAT\b/gi, "Pantao Ragat")
+    .replace(/\bPOONA\b/gi, "Poona Piagapo")
+    .replace(/\bMARANDING\b/gi, "Lala")
+    .replace(/\bMCC\b/gi, "Tubod")
+    .replace(/\bTEOFILA\b[\s\S]*$/i, "Tubod")
+    .replace(/\b(EFEMHS|ICNHS|ACELO|TOMAS\s+CABILI|SUAREZ|FISHERIES|PALAO|MARIA\s+CRISTINA)\b/gi, "Iligan City")
+    .replace(/\b(WEST\s+CITY|PEDRO\s*O\.?\s*NR|UPPER\s+CARMEN|MACANHAN|BALULANG|BULUA|BAYABAS|BONBON)\b/gi, "Cagayan de Oro")
+    .replace(/\b(SAN\s+JUAN|MAGALLANES|DOÑA\s*J\.?\s*PALAEZ|DON\s+MANUEL\s+LUGOD|DON\s+RESTITUTO|BRGY\s*18|IBT)\b/gi, "Gingoog")
+    .replace(/\bMINDANAO\s+TRIBAL\b/gi, "Maramag")
+    .replace(/\bCMU\b/gi, "Maramag")
+    .replace(/\bALAE\b/gi, "Manolo Fortich")
+    .replace(/\bCASISANG\b/gi, "Malaybalay")
+    .replace(/\bANAHAWON\b/gi, "Maramag")
+    .replace(/\bSIBUGON\b/gi, "Lopez Jaena")
+    .replace(/\bMALORO\b/gi, "Tangub")
+    .replace(/\bYUMBING|TUPSAN\b/gi, "Mambajao")
+    .replace(/\bLAWIGAN[\s-]*BURA\b/gi, "Catarman");
 
   // Drop org / phase / province-prefix tokens — keep the place core.
   s = s
@@ -313,10 +556,11 @@ export function siteNameQueries(name: string): string[] {
     .replace(/\bPHASE\s*\d+\b/gi, " ")
     .replace(/\bPFIAPSC\b/gi, " ")
     .replace(/\bBUKIDNON\b/gi, " ")
-    .replace(/\bMIS\s*(OCC|OC)\b/gi, " ")
+    .replace(/\bMIS\s*(OCC|OC|OR)\b/gi, " ")
     .replace(/\bPICS\b/gi, " ")
+    .replace(/\bMUN\s*B\b/gi, " ")
+    .replace(/\bB\b/gi, " ")
     .replace(/\bUSTP\b/gi, " ")
-    .replace(/\bCMU\b/gi, " ")
     .replace(/\bPOL\b[\s\S]*$/i, " ")
     .replace(/\bCOLL\b[\s\S]*$/i, " ")
     .replace(/\bT\.?C\.?\b/gi, " ")
@@ -332,7 +576,7 @@ export function siteNameQueries(name: string): string[] {
   const JUNK = new Set([
     "puv","st","paul","saint","the","of","and","new","old","ii","iii",
     "floor","wing","phase","phase3","camp","eva","imelda",
-    "mohon","tcd","jampason","es","vic","don",
+    "mohon","tcd","jampason","es","vic","don","b","nr","o","j","c","q",
   ]);
   let tokens = s
     .split(" ")
@@ -341,17 +585,18 @@ export function siteNameQueries(name: string): string[] {
 
   // Prefer the leading municipality token when it looks like a place
   // (e.g. OZAMIS_S.M LAO → Ozamiz first, not "Sagay Memorial Hospital").
-  const leadingPlace = /^(Ozamiz|Cagayan de Oro|El Salvador|Tagoloan|Villanueva|Jasaan|Magsaysay|Mambajao|Oroquieta|Plaridel|Tudela|Concepcion|Jimenez|Aloran|Calamba|Don Victoriano|Yumbing|Sagay|Balingasag|Gingoog|El Salvador City)/i;
+  const leadingPlace = /^(Ozamiz|Cagayan de Oro|El Salvador|Tagoloan|Villanueva|Jasaan|Magsaysay|Mambajao|Oroquieta|Plaridel|Tudela|Concepcion|Jimenez|Aloran|Calamba|Don Victoriano|Yumbing|Sagay|Balingasag|Gingoog|Iligan City|Tubod|Maramag|Malaybalay|Manolo Fortich|Lopez Jaena|Tangub|Catarman)/i;
   const lead = tokens.find((t) => leadingPlace.test(t));
   if (lead) tokens = [lead, ...tokens.filter((t) => t !== lead)];
 
+  const scope =
+    inferredProv || hint?.province || hint?.region;
+
   if (tokens.length === 0) {
-    if (hint?.province) return [`${hint.province}, Philippines`];
-    if (hint?.region) return [`${hint.region}, Philippines`];
+    if (scope) return [`${scope}, Philippines`];
     return [];
   }
 
-  const scope = hint?.province || hint?.region;
   const out: string[] = [];
   const push = (phrase: string) => {
     const base = phrase.trim();
@@ -402,17 +647,13 @@ export async function geocodeSiteName(
   groupId: number
 ): Promise<SiteGeo | null> {
   const key = `geo:site-name:${groupId}`;
-  const hint = provinceHintFor(siteName);
 
   // Cached coordinates were trusted blindly for up to a year — an older
   // query pass ("underscore era") wrote out-of-bbox hits that then fed the
   // wrong province to every offline site. Re-validate each hit against the
-  // PH box and the name hint's bbox (same gates a fresh hit must pass) and
-  // purge anything invalid from every layer so it re-geocodes below.
+  // PH box, province bbox, and name hint's bbox and purge anything invalid.
   const invalidHit = (v: SiteGeo | null): v is SiteGeo =>
-    v != null &&
-    (!isValidSiteGeo(v.latitude, v.longitude) ||
-      (hint != null && !inBbox(v.latitude, v.longitude, hint.bbox)));
+    v != null && !isValidGeoForSite(siteName, v.latitude, v.longitude);
 
   const mem = cacheGet<SiteGeo | null>(key);
   if (mem !== undefined) {
@@ -477,10 +718,9 @@ export async function geocodeSiteName(
       if (!hit) continue;
       const latitude = Number(hit.lat);
       const longitude = Number(hit.lon);
-      if (!inPh(latitude, longitude)) continue;
+      if (!isValidGeoForSite(siteName, latitude, longitude)) continue;
       // Known province prefix — reject far-away Nominatim collisions
       // (e.g. "Old Church Ruins" matching Batangas instead of Camiguin).
-      if (hint && !inBbox(latitude, longitude, hint.bbox)) continue;
       const result: SiteGeo = { latitude, longitude };
       cacheSet(key, result, TTL_PROVINCE_MS);
       diskSet(key, result);

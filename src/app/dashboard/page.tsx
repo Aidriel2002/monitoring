@@ -283,15 +283,10 @@ function getSiteOldestOffline(site: Project): number {
   const times = site.devices
     .filter((d) => d.onlineStatus !== "ON" && d.lastOnline > 0)
     .map((d) => d.lastOnline);
-  const fromDevices = times.length > 0 ? Math.min(...times) : 0;
+  if (times.length > 0) return Math.min(...times);
   // Shared projects whose device history is denied still carry the outage
   // start the server tracked from aggregate counts.
-  const tracked = site.oldestOffline || 0;
-  // Prefer the older of the two: the server tracks the CONTINUOUS outage
-  // start across device reboots (a rebooted device's lastOnline moves
-  // forward), while the device rows only show the current slice.
-  if (tracked > 0 && fromDevices > 0) return Math.min(tracked, fromDevices);
-  return tracked > 0 ? tracked : fromDevices;
+  return site.oldestOffline || 0;
 }
 
 /** Count offline sites per label (province / credential), count-descending. */
@@ -374,7 +369,7 @@ export default function Dashboard() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [manualCooldown, setManualCooldown] = useState(0);
-  const fetchAllRef = useRef<(force?: boolean) => void>(() => {});
+  const fetchAllRef = useRef<(mode?: boolean | "auto") => void>(() => {});
   const inFlightRef = useRef(false);
   // Mirror of syncFailed for the countdown-tick effect (no stale closure).
   const syncFailedRef = useRef(false);
@@ -416,7 +411,9 @@ export default function Dashboard() {
   // Cleanup any beeping on unmount.
   useEffect(() => stopBeeping, [stopBeeping]);
 
-  const fetchAll = useCallback(async (force = false) => {
+  const fetchAll = useCallback(async (mode: boolean | "auto" = false) => {
+    const force = mode === true;
+    const autoSync = mode === "auto";
     // Idempotent: drop concurrent/spam force refreshes.
     if (force) {
       if (inFlightRef.current) return;
@@ -429,6 +426,8 @@ export default function Dashboard() {
       stopBeeping(); // manual sync acknowledges the alarm
     } else if (inFlightRef.current) {
       return;
+    } else if (autoSync) {
+      setRefreshing(true);
     }
     inFlightRef.current = true;
 
@@ -452,8 +451,13 @@ export default function Dashboard() {
     };
 
     try {
+      const url = force
+        ? "/api/dashboard?refresh=status"
+        : autoSync
+          ? "/api/dashboard?sync=auto"
+          : "/api/dashboard";
       const dashRes = await authFetch(
-        force ? "/api/dashboard?refresh=status" : "/api/dashboard",
+        url,
         { signal: AbortSignal.timeout(DASHBOARD_FETCH_TIMEOUT_MS) }
       );
 
@@ -578,10 +582,10 @@ export default function Dashboard() {
   useEffect(() => {
     fetchAll();
     // Auto status check every 10m (matches server status TTL).
-    const poll = setInterval(() => fetchAll(), DEFAULT_INTERVAL_SECONDS * 1000);
+    const poll = setInterval(() => fetchAll("auto"), DEFAULT_INTERVAL_SECONDS * 1000);
     const whenDue = setInterval(() => {
       const next = readNextRefreshAt();
-      if (next && next <= Date.now()) fetchAll();
+      if (next && next <= Date.now()) fetchAll("auto");
     }, 1000);
     return () => {
       clearInterval(poll);

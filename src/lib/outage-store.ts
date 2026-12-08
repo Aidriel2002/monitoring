@@ -463,20 +463,16 @@ export function reconcileOutageStarts(
     const derived = site.derivedOldestOffline;
 
     if (derived > 0) {
-      const continuousDevice =
-        existing &&
-        existing.source === "device" &&
-        observedAt - existing.lastSeenAt < CONTINUOUS_DEVICE_WINDOW_MS;
-      const startedAt =
-        continuousDevice && existing.startedAt < derived
-          ? existing.startedAt
-          : derived;
+      // Ruijie returned real device `lastOnline` timestamps for this site:
+      // trust `derived` directly instead of clamping to an older cached start,
+      // so replaced/removed devices (e.g. a swapped router) or brief online
+      // recoveries between polls never leave a site stuck on stale downtime.
       map.set(site.groupId, {
-        startedAt,
+        startedAt: derived,
         lastSeenAt: observedAt,
         source: "device",
       });
-      resolved.set(site.groupId, startedAt);
+      resolved.set(site.groupId, derived);
       dirty = true;
     } else {
       // Aggregate-only received project: NEVER expire an active outage just

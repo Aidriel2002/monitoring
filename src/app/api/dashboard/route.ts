@@ -27,7 +27,13 @@ import {
   RuijieWarnLog,
   ProjectTreeNode,
 } from "@/lib/ruijie";
-import { reverseGeocodeProvince, geocodeSiteName, isValidSiteGeo } from "@/lib/geo";
+import {
+  reverseGeocodeProvince,
+  geocodeSiteName,
+  isValidGeoForSite,
+  inferRegion10Province,
+  fallbackRegion10Coords,
+} from "@/lib/geo";
 import { parseProjectsCache } from "@/lib/projects-cache";
 import { broadcastDashboardUpdate } from "@/lib/realtime";
 import { processTelegramInbox, sendOfflineReports } from "@/lib/notify";
@@ -249,15 +255,14 @@ const DEGRADED_TTL_MS = 15_000;
  */
 const STALE_DASHBOARD_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 /**
- * How long to wait for a first-ever build before answering anyway. A cold
- * rebuild is tens of seconds of sequential Ruijie calls — waiting for all of
- * it is what pushed the function past Netlify's execution limit (502 →
- * "Error fetching dashboard" → zero sites). Past this point the response
- * reports `rebuilding` and the build finishes in the background.
+ * How long to wait for a rebuild before answering with stale/rebuilding.
+ * With cached trees/geo and skipped empty warnlogs, a steady-state rebuild
+ * takes ~5s — well within Netlify's 60s limit and the client's 45s timeout —
+ * so both cold builds and 10m countdown syncs return live status inline.
  */
-const FIRST_BUILD_WAIT_MS = 20_000;
+const FIRST_BUILD_WAIT_MS = 28_000;
 /** Poll again this soon when the response was served stale / is rebuilding. */
-const REVALIDATE_POLL_SECONDS = 30;
+const REVALIDATE_POLL_SECONDS = 20;
 
 /**
  * One rebuild per user across concurrent polls — without this every tab and
@@ -287,6 +292,7 @@ async function runRebuild(
   creds: CredentialRow[],
   opts: {
     forceGeo?: boolean;
+    forceLiveStatus?: boolean;
     prev?: DashboardPayload;
     /** Previous durable payload (even if past UI stale cutoff) solely for outage-start seeding. */
     seedPrev?: DashboardPayload;
@@ -302,6 +308,7 @@ async function runRebuild(
     const started = Date.now();
     const fresh = await buildDashboard(userId, creds, {
       forceGeo: opts.forceGeo,
+      forceLiveStatus: opts.forceLiveStatus,
       prev: opts.prev,
       seedPrev: opts.seedPrev,
     });
@@ -406,12 +413,14 @@ export async function GET(request: Request) {
     const coolingCred = credRows.some((cred) =>
       getRateLimitStatus(toRuijieCreds(cred)).limited
     );
+    const searchParams = new URL(request.url).searchParams;
     // Refresh button: reset the status window and rebuild immediately.
-    // Not while cooling down — there is nothing to refresh, the calls would
-    // only earn more code 44s (Sync Data falls back to the last payload).
+    // Auto countdown (`?sync=auto`): also forces a live Ruijie status check once
+    // the status window is actually due, instead of serving a slightly-offset cache.
     const forceStatus =
-      new URL(request.url).searchParams.get("refresh") === "status" &&
-      !coolingCred;
+      searchParams.get("refresh") === "status" && !coolingCred;
+    const autoSync =
+      searchParams.get("sync") === "auto" && !coolingCred;
 
     // An API was enabled/disabled since the cached payload was built (the
     // in-memory cache is per-instance on serverless, so a toggle on another
@@ -430,12 +439,7 @@ export async function GET(request: Request) {
     }
     if (forceStatus) {
       for (const cred of credRows) {
-        invalidateDeviceStatus({
-          appId: cred.app_id,
-          secret: cred.secret,
-          bootstrapToken: cred.bootstrap_token || undefined,
-          baseUrl: cred.base_url || undefined,
-        });
+        invalidateDeviceStatus(toRuijieCreds(cred));
       }
       cacheClear(cacheKey);
     }
@@ -447,12 +451,15 @@ export async function GET(request: Request) {
     // sites beats a blank one while a background rebuild runs.
     const durable = await durableLoad<DashboardPayload>(user.id);
     const durableAgeMs = durable ? Date.now() - durable.builtAtMs : Infinity;
+    const durableMarkedStale =
+      !!durable && durable.builtAtMs < Date.UTC(2000, 0, 1);
     const durableUsable =
       !!durable &&
       durableAgeMs <= STALE_DASHBOARD_MAX_AGE_MS &&
       credentialSetMatches(durable.payload.credentialIds, credRows);
     const lastResort =
-      durable && durableAgeMs <= STALE_DASHBOARD_MAX_AGE_MS
+      durable &&
+      (durableAgeMs <= STALE_DASHBOARD_MAX_AGE_MS || durableMarkedStale)
         ? durable.payload
         : undefined;
 
@@ -464,12 +471,27 @@ export async function GET(request: Request) {
 
     // Rate-limit hold: serve the last payload, make no Ruijie calls.
     const cooling = coolingCred && !!payload;
-    const needsRebuild =
-      !cooling &&
-      (!payload ||
-        forceStatus ||
-        ageOf(payload) >= DASHBOARD_TTL_MS ||
-        payload.degraded === true);
+    const dueWindow =
+      !payload ||
+      durableMarkedStale ||
+      ageOf(payload) >= DASHBOARD_TTL_MS - (autoSync ? 15_000 : 0) ||
+      payload.degraded === true;
+    const needsRebuild = !cooling && (forceStatus || dueWindow);
+
+    // When a regular 10m countdown/TTL rebuild runs (not merely post-Settings
+    // `durableMarkedStale` where Sync devices just warmed `device_stores`),
+    // force fresh status from Ruijie so a slightly-offset `statusCheckedAt`
+    // never skips the live check.
+    const forceLiveStatus =
+      forceStatus ||
+      (needsRebuild && !durableMarkedStale && !!payload);
+
+    if (forceLiveStatus && !forceStatus) {
+      for (const cred of credRows) {
+        invalidateDeviceStatus(toRuijieCreds(cred));
+      }
+      cacheClear(cacheKey);
+    }
 
     let pendingRebuild: Promise<DashboardPayload> | null = null;
     let syncBuilt = false;
@@ -479,6 +501,7 @@ export async function GET(request: Request) {
     if (needsRebuild) {
       pendingRebuild = runRebuild(user.id, cacheKey, credRows, {
         forceGeo: forceStatus,
+        forceLiveStatus,
         prev: payload || lastResort,
         // Always pass the durable payload (even past the 6h UI staleness cap)
         // for outage-start seeding so reopening the site after an overnight or
@@ -486,27 +509,22 @@ export async function GET(request: Request) {
         seedPrev: payload || lastResort || durable?.payload,
       });
 
-      if (!payload) {
-        // Nothing to show yet — wait briefly so a normal build still answers
-        // inline. Anything longer risks the host's execution limit, so the
-        // response reports `rebuilding` and after() finishes the work.
-        try {
-          const built = await orTimeout(pendingRebuild, FIRST_BUILD_WAIT_MS);
-          if (built) {
-            payload = built;
-            syncBuilt = true;
-          } else {
-            rebuilding = true;
-          }
-        } catch (e) {
-          rebuildError = e instanceof Error ? e.message : String(e);
+      // Wait inline so countdown syncs and manual refreshes return the live
+      // Ruijie device status directly (and finish durableSave before returning).
+      try {
+        const built = await orTimeout(pendingRebuild, FIRST_BUILD_WAIT_MS);
+        if (built) {
+          payload = built;
+          syncBuilt = true;
+        } else {
           rebuilding = true;
+          if (payload) {
+            cacheSet(cacheKey, payload, REVALIDATE_POLL_SECONDS * 1000);
+          }
         }
-      } else {
-        // Stale-but-usable: answer now, refresh after the response. The short
-        // memory TTL keeps repeat polls cheap while the rebuild runs.
+      } catch (e) {
+        rebuildError = e instanceof Error ? e.message : String(e);
         rebuilding = true;
-        cacheSet(cacheKey, payload, REVALIDATE_POLL_SECONDS * 1000);
       }
     }
 
@@ -598,25 +616,49 @@ export async function GET(request: Request) {
     const response = applyLiveRateLimits(payload, credRows);
 
     // Payloads cached before coordinate validation may still carry bogus
-    // coords — strip them on the way out so the map never plots them.
-    for (const p of response.projects) {
+    // coords — strip them on the way out so the map never plots them, and
+    // resolve any missing Region 10 provinces immediately across both
+    // `projects` and `offlineSites` (which drives the By-province & Offline-sites panels).
+    const sanitizeSiteGeo = (p: ProjectWithDevices) => {
       if (
         p.latitude != null &&
         p.longitude != null &&
-        !isValidSiteGeo(p.latitude, p.longitude)
+        !isValidGeoForSite(p.name, p.latitude, p.longitude)
       ) {
         p.latitude = undefined;
         p.longitude = undefined;
+        p.province = undefined;
       }
-    }
+      if (!p.province) {
+        p.province =
+          inferRegion10Province(p.name, p.latitude, p.longitude) || undefined;
+      }
+      if ((p.latitude == null || p.longitude == null) && p.offlineCount > 0) {
+        const fallback = fallbackRegion10Coords(p.name);
+        if (fallback) {
+          p.latitude = fallback.latitude;
+          p.longitude = fallback.longitude;
+        }
+      }
+    };
+    for (const p of response.projects) sanitizeSiteGeo(p);
+    for (const s of response.offlineSites) sanitizeSiteGeo(s);
     for (const d of response.offlineDevices) {
       if (
         d.latitude != null &&
         d.longitude != null &&
-        !isValidSiteGeo(d.latitude, d.longitude)
+        !isValidGeoForSite(d.groupName || d.name, d.latitude, d.longitude)
       ) {
         d.latitude = undefined;
         d.longitude = undefined;
+        d.province = undefined;
+      }
+      if (!d.province) {
+        const owner = response.projects.find((p) => p.groupId === d.groupId);
+        d.province =
+          owner?.province ||
+          inferRegion10Province(d.groupName || d.name, d.latitude, d.longitude) ||
+          undefined;
       }
     }
 
@@ -632,27 +674,25 @@ export async function GET(request: Request) {
       cacheSet(cacheKey, response, ttl);
     }
 
-    // Next-update signal. Report an ABSOLUTE deadline so every device on this
-    // account counts down to the SAME moment. A per-response `Date.now() +
-    // interval` (or a stale `builtAt + TTL` window) drifted by whenever each
-    // device happened to fetch, so phones/laptops never agreed on the time.
-    //
-    // The deadline is the next epoch-aligned grid point (a multiple of the
-    // status interval past now). `floor(now / interval) * interval + interval`
-    // is always strictly greater than `now` and identical for every device that
-    // computes it at roughly the same moment, so the countdown is synchronized.
-    // It also unifies the rebuilding case: a stale payload no longer returns a
-    // per-client `Date.now() + interval`.
+    // Next-update signal aligned directly to `builtAt + DASHBOARD_TTL_MS` so
+    // every tab/device counts down to the exact moment the server cache expires
+    // and triggers a real live sync when the countdown hits 00:00.
     const rateLimitedNow = response.rateLimitedCredentials.length > 0;
     const intervalMs = DEVICE_STATUS_INTERVAL_SECONDS * 1000;
-    const nextGrid =
-      Math.floor(Date.now() / intervalMs) * intervalMs + intervalMs;
-    let nextUpdateInSeconds = DEVICE_STATUS_INTERVAL_SECONDS;
-    let nextUpdateAt = nextGrid;
+    const builtAtForNext =
+      typeof response.builtAt === "number" ? response.builtAt : Date.now();
+    let nextUpdateAt = builtAtForNext + intervalMs;
+    let nextUpdateInSeconds = Math.max(
+      1,
+      Math.ceil((nextUpdateAt - Date.now()) / 1000)
+    );
     if (rateLimitedNow || response.degraded) {
       // Short poll so the banner drops as soon as the cooldown lifts.
       nextUpdateInSeconds = Math.ceil(DEGRADED_TTL_MS / 1000);
       nextUpdateAt = Date.now() + DEGRADED_TTL_MS;
+    } else if (rebuilding || nextUpdateAt <= Date.now()) {
+      nextUpdateInSeconds = REVALIDATE_POLL_SECONDS;
+      nextUpdateAt = Date.now() + REVALIDATE_POLL_SECONDS * 1000;
     }
 
     return applyRefreshedAuth(
@@ -806,6 +846,7 @@ async function buildDashboard(
   creds: CredentialRow[],
   opts?: {
     forceGeo?: boolean;
+    forceLiveStatus?: boolean;
     prev?: DashboardPayload;
     seedPrev?: DashboardPayload;
   }
@@ -880,6 +921,36 @@ async function buildDashboard(
       }
     };
 
+    // Index previous valid coordinates and already-known aggregate-only shared
+    // groups so cold builds don't waste Ruijie calls on trees or empty warnlogs.
+    const prevGeoByGroup = new Map<number, { latitude: number; longitude: number }>();
+    for (const prevP of opts?.seedPrev?.projects || opts?.prev?.projects || []) {
+      if (
+        prevP.latitude != null &&
+        prevP.longitude != null &&
+        isValidGeoForSite(prevP.name, prevP.latitude, prevP.longitude)
+      ) {
+        prevGeoByGroup.set(prevP.groupId, {
+          latitude: prevP.latitude,
+          longitude: prevP.longitude,
+        });
+      }
+    }
+    const prevUnavailableIds = new Set<number>();
+    for (const prevD of opts?.prev?.offlineDevices || []) {
+      if (prevD.detailsUnavailable) prevUnavailableIds.add(prevD.groupId);
+    }
+
+    // Read persisted `projects_cache` (from Settings → Sync devices) when
+    // available so cold instances skip 5 live `/group/single/tree` calls.
+    const parsedCacheByCred = new Map<
+      string,
+      ReturnType<typeof parseProjectsCache>
+    >();
+    for (const cred of creds) {
+      parsedCacheByCred.set(cred.id, parseProjectsCache(cred.projects_cache));
+    }
+
     // Shared sites live under a sharing credential that cannot read
     // `GET /group/{id}` (code 5). Seed coords from every owned tree first
     // so reverse-geocode still gets lat/lng when the owner is also linked.
@@ -892,6 +963,18 @@ async function buildDashboard(
       if (quotaHit) break;
       const credentials = toRuijieCreds(cred);
       if (getRateLimitStatus(credentials).limited) continue;
+      const pc = !opts?.forceGeo ? parsedCacheByCred.get(cred.id) : null;
+      if (pc) {
+        for (const p of pc.projects) {
+          ownedGroupIds.add(p.groupId);
+          const lat = p.latitude ?? prevGeoByGroup.get(p.groupId)?.latitude;
+          const lng = p.longitude ?? prevGeoByGroup.get(p.groupId)?.longitude;
+          if (lat != null && lng != null) {
+            ownedGeoByGroup.set(p.groupId, { latitude: lat, longitude: lng });
+          }
+        }
+        continue;
+      }
       try {
         for (const p of await getProjects(credentials)) {
           ownedGroupIds.add(p.groupId);
@@ -921,9 +1004,19 @@ async function buildDashboard(
       if (quotaHit) break;
       const credentials = toRuijieCreds(cred);
       if (getRateLimitStatus(credentials).limited) continue;
+      const pc = !opts?.forceGeo ? parsedCacheByCred.get(cred.id) : null;
+      const rootGroupId =
+        pc && pc.tree.length === 1
+          ? pc.tree[0].groupId
+          : pc && pc.tree.length > 1
+            ? 0
+            : undefined;
       let fleet: RuijieDevice[] = [];
       try {
-        fleet = await getFleetDevices(credentials);
+        fleet = await getFleetDevices(credentials, {
+          rootGroupId,
+          force: opts?.forceLiveStatus,
+        });
       } catch (e) {
         if (isRateLimitError(e)) {
           const st = getRateLimitStatus(credentials);
@@ -948,6 +1041,7 @@ async function buildDashboard(
       }
     }
     const buildingWarnTimeByGroup = new Map<number, number>();
+    const warnLogDeadline = Date.now() + (opts?.forceGeo ? 10_000 : 3000);
 
     // Lazy per-group warn logs — only fetched for shared projects that need
     // device identity. The global warnlog list is capped (5 pages), so groups
@@ -1079,7 +1173,11 @@ async function buildDashboard(
                 }
               }
             }
-            if (devices.length === 0) {
+            if (
+              devices.length === 0 &&
+              Date.now() < warnLogDeadline &&
+              (!prevUnavailableIds.has(rp.groupId) || opts?.forceGeo)
+            ) {
               const logs = await loadWarnLogsForGroup(
                 rp.groupId,
                 offlineCount,
@@ -1209,7 +1307,21 @@ async function buildDashboard(
       // Owned projects: one paginated fleet fetch, then slice per group.
       // NEVER fall back to 130 per-project calls — that alone exceeds 5k/day.
       try {
-        const allProjectsFromCred = await getProjects(credentials);
+        const pc = !opts?.forceGeo ? parsedCacheByCred.get(cred.id) : null;
+        const allProjectsFromCred: RuijieProject[] = pc
+          ? pc.projects.map((p) => {
+              const prevGeo = prevGeoByGroup.get(p.groupId);
+              return {
+                groupId: p.groupId,
+                name: p.name,
+                type: p.type,
+                description: p.description,
+                businessType: "",
+                latitude: p.latitude ?? prevGeo?.latitude,
+                longitude: p.longitude ?? prevGeo?.longitude,
+              };
+            })
+          : await getProjects(credentials);
         const selectedIds = cred.selected_group_ids as number[] | null;
         // Leaf projects only — expand any legacy parent IDs to their leaves.
         // expandSelectionToLeaves returns null when every leaf is selected.
@@ -1218,12 +1330,14 @@ async function buildDashboard(
           // Live tree is ideal, but a cold start / transient failure must not
           // drop the credential's sites — fall back to the snapshot persisted
           // by Settings → Sync devices so the saved selection still applies.
-          let tree: ProjectTreeNode[] | undefined;
-          try {
-            ({ tree } = await fetchProjectTree(credentials));
-          } catch (treeErr) {
-            if (isRateLimitError(treeErr)) throw treeErr;
-            tree = parseProjectsCache(cred.projects_cache)?.tree;
+          let tree: ProjectTreeNode[] | undefined = pc?.tree;
+          if (!tree) {
+            try {
+              ({ tree } = await fetchProjectTree(credentials));
+            } catch (treeErr) {
+              if (isRateLimitError(treeErr)) throw treeErr;
+              tree = parseProjectsCache(cred.projects_cache)?.tree;
+            }
           }
           if (!tree) {
             throw new Error("Project tree unavailable");
@@ -1322,23 +1436,36 @@ async function buildDashboard(
     // before they are plotted: clear them so the group-geo and name-geocode
     // passes below get a chance to place the site correctly.
     for (const p of allProjects) {
+      if (p.latitude == null || p.longitude == null) {
+        const prevGeo = prevGeoByGroup.get(p.groupId);
+        if (prevGeo) {
+          p.latitude = prevGeo.latitude;
+          p.longitude = prevGeo.longitude;
+        }
+      }
       if (
         p.latitude != null &&
         p.longitude != null &&
-        !isValidSiteGeo(p.latitude, p.longitude)
+        !isValidGeoForSite(p.name, p.latitude, p.longitude)
       ) {
         p.latitude = undefined;
         p.longitude = undefined;
       }
     }
 
+    // Prioritize offline sites first so map pins for offline sites are always
+    // resolved ahead of online sites inside the time budget.
+    const geoQueue = [...allProjects].sort(
+      (a, b) => (b.offlineCount > 0 ? 1 : 0) - (a.offlineCount > 0 ? 1 : 0)
+    );
+
     // Last-chance coords for sites still missing lat/lng (e.g. shared from a
     // tenant we do not own and not present in any linked owned tree).
     // Budgeted: denied group-geo lookups must not stall Sync Data.
     // Manual Sync Data may spend longer — user is explicitly waiting.
     const lastChanceDeadline =
-      Date.now() + (opts?.forceGeo ? 10_000 : 3000);
-    for (const p of allProjects) {
+      Date.now() + (opts?.forceGeo ? 6000 : 2500);
+    for (const p of geoQueue) {
       if (Date.now() > lastChanceDeadline) break;
       if (p.totalCount <= 0) continue;
       if (p.latitude != null && p.longitude != null) continue;
@@ -1351,7 +1478,7 @@ async function buildDashboard(
         if (getRateLimitStatus(credentials).limited) continue;
         try {
           const geo = await getGroupGeo(credentials, p.groupId);
-          if (isValidSiteGeo(geo.latitude, geo.longitude)) {
+          if (isValidGeoForSite(p.name, geo.latitude, geo.longitude)) {
             p.latitude = geo.latitude;
             p.longitude = geo.longitude;
             break;
@@ -1364,24 +1491,38 @@ async function buildDashboard(
 
     // Shared-from-external sites: Ruijie denies group geo for every linked
     // credential. Fall back to place-name geocode (municipality in site label).
-    // Auto path stays short so polls do not hang; force Sync Data may take longer.
-    const nameGeoDeadline = Date.now() + (opts?.forceGeo ? 45_000 : 5000);
-    for (const p of allProjects) {
+    // Kept bounded so sync responses stay well inside the serverless timeout.
+    const nameGeoDeadline = Date.now() + (opts?.forceGeo ? 12_000 : 3000);
+    for (const p of geoQueue) {
       if (Date.now() > nameGeoDeadline) break;
       if (p.totalCount <= 0) continue;
       if (p.latitude != null && p.longitude != null) continue;
       try {
         const named = await geocodeSiteName(p.name, p.groupId);
-        if (named) {
+        if (named && isValidGeoForSite(p.name, named.latitude, named.longitude)) {
           p.latitude = named.latitude;
           p.longitude = named.longitude;
         }
       } catch {
-        // province stays Unknown
+        // province still resolves via inferRegion10Province below
       }
     }
 
-    // Resolve province from site lat/lng (leaf group tree). Failures → null.
+    // For any Region 10 site still missing coordinates (e.g. Nominatim budget
+    // reached or offline site without Ruijie coords), assign municipality/city
+    // centroid coords so every offline site appears on the dashboard map.
+    for (const p of allProjects) {
+      if (p.totalCount <= 0) continue;
+      if (p.latitude != null && p.longitude != null) continue;
+      const fallback = fallbackRegion10Coords(p.name);
+      if (fallback) {
+        p.latitude = fallback.latitude;
+        p.longitude = fallback.longitude;
+      }
+    }
+
+    // Resolve province from site lat/lng (leaf group tree) + deterministic
+    // Region 10 site-name inference so shared/HUC sites never show Unknown.
     const geoByGroup = new Map<number, { latitude?: number; longitude?: number }>();
     for (const p of allProjects) {
       if (p.latitude != null && p.longitude != null) {
@@ -1393,11 +1534,18 @@ async function buildDashboard(
     }
     await Promise.all(
       allProjects.map(async (p) => {
-        if (p.latitude == null || p.longitude == null) return;
-        try {
-          p.province = (await reverseGeocodeProvince(p.latitude, p.longitude)) || undefined;
-        } catch {
-          p.province = undefined;
+        const inferred = inferRegion10Province(p.name, p.latitude, p.longitude);
+        if (p.latitude != null && p.longitude != null) {
+          try {
+            p.province =
+              (await reverseGeocodeProvince(p.latitude, p.longitude)) ||
+              inferred ||
+              undefined;
+          } catch {
+            p.province = inferred || undefined;
+          }
+        } else {
+          p.province = inferred || undefined;
         }
       })
     );
@@ -1410,6 +1558,11 @@ async function buildDashboard(
       }
       const owner = allProjects.find((p) => p.groupId === d.groupId);
       if (owner?.province && !d.province) d.province = owner.province;
+      if (!d.province) {
+        d.province =
+          inferRegion10Province(d.groupName || d.name, d.latitude, d.longitude) ||
+          undefined;
+      }
     }
 
     // Offline day / time: sites with readable devices take it from their

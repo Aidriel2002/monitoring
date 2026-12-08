@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
 import { cacheClear } from "@/lib/cache";
-import { durableClear } from "@/lib/dashboard-cache";
+import { durableClear, durableMarkStale } from "@/lib/dashboard-cache";
 import { expandSelectionToLeaves, fetchProjectTree, getRateLimitStatus } from "@/lib/ruijie";
 import { parseProjectsCache } from "@/lib/projects-cache";
 
@@ -117,8 +117,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { name, appId, secret, bootstrapToken, baseUrl } =
-      await request.json();
+    const raw = await request.json();
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    const appId = typeof raw.appId === "string" ? raw.appId.trim() : "";
+    const secret = typeof raw.secret === "string" ? raw.secret.trim() : "";
+    const bootstrapToken =
+      typeof raw.bootstrapToken === "string" ? raw.bootstrapToken.trim() : "";
+    const baseUrl =
+      typeof raw.baseUrl === "string" ? raw.baseUrl.trim().replace(/\/+$/, "") : "";
 
     if (!name || !appId || !secret) {
       return NextResponse.json(
@@ -144,6 +150,10 @@ export async function POST(request: Request) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    cacheClear(`dashboard:${user.id}`);
+    cacheClear(`contacts:v1:${user.id}`);
+    await durableMarkStale(user.id);
 
     return NextResponse.json({ credential: data });
   } catch {

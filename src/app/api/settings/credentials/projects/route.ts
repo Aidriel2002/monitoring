@@ -107,6 +107,8 @@ export async function GET(request: Request) {
         name: p.name,
         type: p.type,
         description: p.description,
+        latitude: p.latitude,
+        longitude: p.longitude,
       })),
       tree,
       sharedProjects,

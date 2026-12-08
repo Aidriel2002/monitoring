@@ -10,6 +10,7 @@ import {
 } from "@/lib/ruijie";
 import { mapSharedProjects, ProjectsCache } from "@/lib/projects-cache";
 import { cacheClear } from "@/lib/cache";
+import { durableMarkStale } from "@/lib/dashboard-cache";
 import { broadcastDashboardUpdate } from "@/lib/realtime";
 
 async function getUser(request: Request) {
@@ -96,6 +97,8 @@ export async function POST(request: NextRequest) {
           name: p.name,
           type: p.type,
           description: p.description,
+          latitude: p.latitude,
+          longitude: p.longitude,
         })),
         tree,
         sharedProjects: received ? mapSharedProjects(received) : [],
@@ -123,6 +126,7 @@ export async function POST(request: NextRequest) {
     // the rebuild overwrites it on success anyway (durableSave in runRebuild).
     cacheClear(`dashboard:${user.id}`);
     cacheClear(`contacts:v1:${user.id}`);
+    await durableMarkStale(user.id);
     void broadcastDashboardUpdate(user.id, {});
 
     return NextResponse.json({

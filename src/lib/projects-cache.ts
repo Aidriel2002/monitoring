@@ -5,6 +5,8 @@ export interface CachedProject {
   name: string;
   type: string;
   description: string;
+  latitude?: number;
+  longitude?: number;
 }
 
 export interface CachedSharedProject {
