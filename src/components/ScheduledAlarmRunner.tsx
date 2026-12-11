@@ -129,18 +129,25 @@ export default function ScheduledAlarmRunner() {
     };
   }, [isLoginPage]);
 
-  const clearToastTimers = useCallback((uid: number) => {
+  const clearSoundRepeat = useCallback((uid: number) => {
     const repeatTimer = soundRepeatTimersRef.current.get(uid);
     if (repeatTimer) {
       window.clearInterval(repeatTimer);
       soundRepeatTimersRef.current.delete(uid);
     }
-    const expiryTimer = expiryTimersRef.current.get(uid);
-    if (expiryTimer) {
-      window.clearTimeout(expiryTimer);
-      expiryTimersRef.current.delete(uid);
-    }
   }, []);
+
+  const clearToastTimers = useCallback(
+    (uid: number) => {
+      clearSoundRepeat(uid);
+      const expiryTimer = expiryTimersRef.current.get(uid);
+      if (expiryTimer) {
+        window.clearTimeout(expiryTimer);
+        expiryTimersRef.current.delete(uid);
+      }
+    },
+    [clearSoundRepeat]
+  );
 
   const dismissToast = useCallback(
     (uid: number) => {
@@ -153,17 +160,13 @@ export default function ScheduledAlarmRunner() {
 
   const muteToast = useCallback(
     (uid: number) => {
-      const repeatTimer = soundRepeatTimersRef.current.get(uid);
-      if (repeatTimer) {
-        window.clearInterval(repeatTimer);
-        soundRepeatTimersRef.current.delete(uid);
-      }
+      clearSoundRepeat(uid);
       stopAllFunnyAlarms();
       setActiveToasts((prev) =>
         prev.map((t) => (t.uid === uid ? { ...t, muted: true } : t))
       );
     },
-    []
+    [clearSoundRepeat]
   );
 
   const unmuteAndPlay = useCallback(async (uid: number, soundId: FunnyAlarmPresetId) => {
@@ -213,7 +216,7 @@ export default function ScheduledAlarmRunner() {
       // Repeat the funny alarm inside the 30-second notification window.
       const repeatId = window.setInterval(() => {
         if (Date.now() + 900 >= expiresAt) {
-          clearToastTimers(uid);
+          clearSoundRepeat(uid);
           return;
         }
         const res = playFunnyAlarm(item.soundId);
@@ -235,7 +238,7 @@ export default function ScheduledAlarmRunner() {
       }, ALARM_TOAST_DURATION_MS);
       expiryTimersRef.current.set(uid, expiryId);
     },
-    [clearToastTimers, dismissToast]
+    [clearSoundRepeat, dismissToast]
   );
 
   const fetchAlarms = useCallback(async () => {
@@ -341,14 +344,27 @@ export default function ScheduledAlarmRunner() {
     return () => window.clearInterval(ticker);
   }, [isLoginPage, showAlarmToast]);
 
-  // Smooth countdown progress bar while any 30s toast is visible.
+  // Smooth countdown progress bar + deterministic auto-expiry guard.
   useEffect(() => {
     if (activeToasts.length === 0) return;
     const id = window.setInterval(() => {
-      setNowMs(Date.now());
+      const now = Date.now();
+      setNowMs(now);
+      setActiveToasts((prev) => {
+        const expired = prev.filter((t) => now >= t.expiresAt);
+        if (expired.length === 0) return prev;
+        for (const t of expired) {
+          clearToastTimers(t.uid);
+        }
+        const remaining = prev.filter((t) => now < t.expiresAt);
+        if (remaining.length === 0) {
+          stopAllFunnyAlarms();
+        }
+        return remaining;
+      });
     }, 100);
     return () => window.clearInterval(id);
-  }, [activeToasts.length]);
+  }, [activeToasts.length, clearToastTimers]);
 
   // Cleanup all timers on unmount.
   useEffect(() => {
@@ -363,17 +379,18 @@ export default function ScheduledAlarmRunner() {
     };
   }, []);
 
-  if (isLoginPage || activeToasts.length === 0) return null;
+  const visibleToasts = activeToasts.filter((t) => t.expiresAt > nowMs);
+  if (isLoginPage || visibleToasts.length === 0) return null;
 
   return (
     <div
       aria-live="assertive"
       className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] flex flex-col gap-3 w-full max-w-md px-4 pointer-events-none"
     >
-      {activeToasts.map((t) => {
+      {visibleToasts.map((t) => {
         const preset = getAlarmPreset(t.soundId);
         const remainingMs = Math.max(0, t.expiresAt - nowMs);
-        const remainingSec = Math.max(1, Math.ceil(remainingMs / 1000));
+        const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
         const pct = Math.max(
           0,
           Math.min(100, (remainingMs / ALARM_TOAST_DURATION_MS) * 100)
