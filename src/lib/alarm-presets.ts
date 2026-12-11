@@ -39,7 +39,7 @@ export interface ScheduledAlarm {
   updatedAt: string;
 }
 
-export const ALARM_TOAST_DURATION_MS = 10_000;
+export const ALARM_TOAST_DURATION_MS = 30_000;
 export const ALARM_TIMEZONE = "Asia/Shanghai";
 
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6] as const;

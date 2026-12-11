@@ -2,8 +2,35 @@
 
 import type { FunnyAlarmPresetId } from "@/lib/alarm-presets";
 
+export const ALARM_VOLUME_MULTIPLIER = 3.0; // 300% master gain boost
+
 let sharedCtx: AudioContext | null = null;
+let masterCtx: AudioContext | null = null;
+let masterOutput: GainNode | null = null;
 const activeNodes = new Set<AudioScheduledSourceNode>();
+
+function getOutputNode(ctx: AudioContext): AudioNode {
+  if (masterOutput && masterCtx === ctx) {
+    return masterOutput;
+  }
+  const masterGain = ctx.createGain();
+  masterGain.gain.value = ALARM_VOLUME_MULTIPLIER;
+
+  // Brickwall safety limiter prevents harsh clipping while preserving 300% boost.
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -1;
+  limiter.knee.value = 3;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.001;
+  limiter.release.value = 0.05;
+
+  masterGain.connect(limiter);
+  limiter.connect(ctx.destination);
+
+  masterCtx = ctx;
+  masterOutput = masterGain;
+  return masterGain;
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -93,7 +120,7 @@ function playRooster(ctx: AudioContext, base: number): number {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(getOutputNode(ctx));
     trackNode(osc);
     osc.start(t0);
     osc.stop(t1 + 0.02);
@@ -130,7 +157,7 @@ function playClownHorn(ctx: AudioContext, base: number): number {
     osc1.connect(filter);
     osc2.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(getOutputNode(ctx));
     trackNode(osc1);
     trackNode(osc2);
     osc1.start(t0);
@@ -169,7 +196,7 @@ function playBoing(ctx: AudioContext, base: number): number {
     gain.gain.exponentialRampToValueAtTime(0.0001, t1);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(getOutputNode(ctx));
     trackNode(osc);
     trackNode(lfo);
     osc.start(t0);
@@ -205,7 +232,7 @@ function playRubberDuck(ctx: AudioContext, base: number): number {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(getOutputNode(ctx));
     trackNode(osc);
     osc.start(t0);
     osc.stop(t1 + 0.02);
@@ -254,7 +281,7 @@ function playSadTrombone(ctx: AudioContext, base: number): number {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(getOutputNode(ctx));
     trackNode(osc);
     osc.start(t0);
     osc.stop(t1 + 0.02);
@@ -289,7 +316,7 @@ function playUfo(ctx: AudioContext, base: number): number {
   gain.gain.exponentialRampToValueAtTime(0.0001, t1);
 
   osc.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(getOutputNode(ctx));
   trackNode(osc);
   trackNode(lfo);
   osc.start(t0);
@@ -325,7 +352,7 @@ function playChickenPanic(ctx: AudioContext, base: number): number {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(getOutputNode(ctx));
     trackNode(osc);
     osc.start(t0);
     osc.stop(t1 + 0.02);

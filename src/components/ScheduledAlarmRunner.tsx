@@ -210,7 +210,7 @@ export default function ScheduledAlarmRunner() {
         },
       ]);
 
-      // Repeat the funny alarm inside the 10-second notification window.
+      // Repeat the funny alarm inside the 30-second notification window.
       const repeatId = window.setInterval(() => {
         if (Date.now() + 900 >= expiresAt) {
           clearToastTimers(uid);
@@ -229,7 +229,7 @@ export default function ScheduledAlarmRunner() {
       }, 3_200);
       soundRepeatTimersRef.current.set(uid, repeatId);
 
-      // Show toast for exactly 10 seconds.
+      // Show toast for exactly 30 seconds.
       const expiryId = window.setTimeout(() => {
         dismissToast(uid);
       }, ALARM_TOAST_DURATION_MS);
@@ -341,7 +341,7 @@ export default function ScheduledAlarmRunner() {
     return () => window.clearInterval(ticker);
   }, [isLoginPage, showAlarmToast]);
 
-  // Smooth countdown progress bar while any 10s toast is visible.
+  // Smooth countdown progress bar while any 30s toast is visible.
   useEffect(() => {
     if (activeToasts.length === 0) return;
     const id = window.setInterval(() => {
@@ -459,7 +459,7 @@ export default function ScheduledAlarmRunner() {
               </button>
             </div>
 
-            {/* 10-second auto-close countdown bar */}
+            {/* 30-second auto-close countdown bar */}
             <div className="h-1.5 w-full bg-amber-100">
               <div
                 className="h-full bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 transition-[width] duration-100 ease-linear"

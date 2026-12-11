@@ -372,7 +372,7 @@ export default function AlarmSettings() {
             </h3>
             <p className="text-xs text-gray-500 mt-0.5">
               One-click funny alarm presets, or create custom schedules below.
-              All alarms display a toast notification for 10 seconds (GMT+8:{" "}
+              All alarms display a toast notification for 30 seconds (GMT+8:{" "}
               <span className="font-mono font-medium text-gray-700">
                 {gmt8Now || "--:--:--"}
               </span>
@@ -427,7 +427,7 @@ export default function AlarmSettings() {
                       })
                     }
                     className="px-2.5 py-1.5 text-xs font-medium text-amber-700 bg-white border border-amber-400 rounded hover:bg-amber-50"
-                    title="Preview 10s toast notification & funny alarm sound"
+                    title="Preview 30s toast notification & funny alarm sound"
                   >
                     Test
                   </button>
@@ -447,7 +447,7 @@ export default function AlarmSettings() {
             </h2>
             <p className="text-xs text-gray-500 mt-1">
               Set multiple daily or weekday alarms with selectable funny sounds.
-              Toasts auto-dismiss after 10 seconds across all pages.
+              Toasts auto-dismiss after 30 seconds across all pages.
             </p>
           </div>
           <button
@@ -531,9 +531,9 @@ export default function AlarmSettings() {
                         })
                       }
                       className="px-3 py-1 text-xs font-medium text-amber-700 bg-transparent border border-amber-500 rounded hover:bg-amber-50"
-                      title="Show the 10-second toast notification and play this funny alarm now"
+                      title="Show the 30-second toast notification and play this funny alarm now"
                     >
-                      Test 10s Toast
+                      Test 30s Toast
                     </button>
                     <button
                       type="button"
@@ -675,7 +675,7 @@ export default function AlarmSettings() {
           <div>
             <div className="flex items-center justify-between">
               <label className="block text-sm font-medium text-gray-700">
-                Toast Message (displayed for 10 seconds)
+                Toast Message (displayed for 30 seconds)
               </label>
               <button
                 type="button"
@@ -772,7 +772,7 @@ export default function AlarmSettings() {
               }
               className="px-4 py-2 text-sm font-medium text-amber-700 bg-transparent border border-amber-500 rounded-md hover:bg-amber-50"
             >
-              Test 10s Toast &amp; Sound
+              Test 30s Toast &amp; Sound
             </button>
 
             <div className="flex gap-3">
