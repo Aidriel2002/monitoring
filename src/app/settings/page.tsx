@@ -7,6 +7,7 @@ import ConfirmModal, { ConfirmDialog } from "@/components/ConfirmModal";
 import Modal from "@/components/Modal";
 import ToastContainer, { ToastItem } from "@/components/Toast";
 import ContactDetails from "@/components/ContactDetails";
+import AlarmSettings from "@/components/AlarmSettings";
 
 interface Credential {
   id: string;
@@ -217,9 +218,9 @@ export default function SettingsPage() {
   const [savingProjects, setSavingProjects] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<Record<string, string>>({});
   const [authExpired, setAuthExpired] = useState(false);
-  const [activeTab, setActiveTab] = useState<"credentials" | "contacts">(
-    "credentials"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "credentials" | "contacts" | "alarms"
+  >("credentials");
 
   const router = useRouter();
 
@@ -724,7 +725,10 @@ export default function SettingsPage() {
         <header className="mb-8 flex justify-between items-center">
           <div>
             <h1 className="text-3xl font-bold text-gray-900">Settings</h1>
-            <p className="mt-2 text-gray-600">Manage API credentials, project selection, and contact incharges</p>
+            <p className="mt-2 text-gray-600">
+              Manage API credentials, project selection, contact incharges, and
+              scheduled toast alarms
+            </p>
           </div>
           <button
             onClick={() => router.push("/dashboard")}
@@ -753,6 +757,7 @@ export default function SettingsPage() {
             [
               ["credentials", "API Credentials"],
               ["contacts", "Contact Details"],
+              ["alarms", "Alarm Schedules"],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -770,6 +775,7 @@ export default function SettingsPage() {
         </div>
 
         {activeTab === "contacts" && <ContactDetails />}
+        {activeTab === "alarms" && <AlarmSettings />}
 
         {activeTab === "credentials" && (
         <div className="bg-white shadow rounded-lg">
