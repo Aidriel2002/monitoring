@@ -1,30 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { requireAdminAccess } from "@/lib/auth-access";
 import { getDevices, RuijieCredentials } from "@/lib/ruijie";
-
-async function getUser(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => {
-      const [key, ...val] = c.trim().split("=");
-      return [key, val.join("=")];
-    })
-  );
-
-  const accessToken = cookies["sb-access-token"];
-  if (!accessToken) return null;
-
-  const supabase = getSupabaseServiceRole();
-  const { data } = await supabase.auth.getUser(accessToken);
-  return data.user;
-}
 
 export async function GET(request: NextRequest) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const groupId = Number(request.nextUrl.searchParams.get("groupId"));
     const credentialId = request.nextUrl.searchParams.get("credentialId");

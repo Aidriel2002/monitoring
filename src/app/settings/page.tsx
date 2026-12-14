@@ -318,6 +318,10 @@ export default function SettingsPage() {
   async function fetchCredentials() {
     try {
       const response = await authFetch("/api/settings/credentials");
+      if (response.status === 403) {
+        router.replace("/cartrack");
+        return;
+      }
       if (response.status === 401) {
         // Stay signed in — only log out when the user clicks Logout.
         setAuthExpired(true);

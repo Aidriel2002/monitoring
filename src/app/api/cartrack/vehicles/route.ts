@@ -1,50 +1,112 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cacheGet, cacheSet } from "@/lib/cache";
-import { getSupabaseServiceRole } from "@/lib/supabase";
+import { requireAuthenticatedAccess } from "@/lib/auth-access";
 import { getLiveCartrackSnapshot } from "@/lib/cartrack";
+import { loadCartrackAccessState } from "@/lib/cartrack-access-store";
 import { loadCartrackConfig } from "@/lib/cartrack-store";
 
 const FORCE_COOLDOWN_MS = 3_000;
 
-async function getUser(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => {
-      const [key, ...val] = c.trim().split("=");
-      return [key, val.join("=")];
-    })
-  );
-
-  const accessToken = cookies["sb-access-token"];
-  if (!accessToken) return null;
-
-  const supabase = getSupabaseServiceRole();
-  const { data } = await supabase.auth.getUser(accessToken);
-  return data.user;
-}
-
 export async function GET(request: NextRequest) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
     const wantsForce = request.nextUrl.searchParams.get("force") === "1";
-    const forceCooldownKey = `cartrack-force-cooldown:${user.id}`;
+    const auth = await requireAuthenticatedAccess(request);
+    if (!auth.ok) return auth.response;
+
+    const { user, access } = auth;
+    const ownerAdminId = access.adminUserId;
+
+    // Rate-limit force-refresh per Cartrack tenant so multiple branches share one cooldown.
+    const forceCooldownKey = `cartrack-force-cooldown:${ownerAdminId}:${user.id}`;
     let force = false;
     if (wantsForce && !cacheGet<boolean>(forceCooldownKey)) {
       force = true;
       cacheSet(forceCooldownKey, true, FORCE_COOLDOWN_MS);
     }
-    const config = await loadCartrackConfig(user.id, { force });
+
+    const [config, accessState] = await Promise.all([
+      loadCartrackConfig(ownerAdminId, { force }),
+      loadCartrackAccessState(ownerAdminId, { force }),
+    ]);
+
+    const groupSummaries =
+      access.role === "admin"
+        ? accessState.groups.map((g) => ({
+            id: g.id,
+            name: g.name,
+            description: g.description,
+            vehicleKeys: g.vehicleKeys,
+          }))
+        : accessState.groups
+            .filter((g) => access.allowedGroupIds.includes(g.id))
+            .map((g) => ({
+              id: g.id,
+              name: g.name,
+              description: g.description,
+              vehicleKeys: g.vehicleKeys,
+            }));
+
+    const accessMeta = {
+      role: access.role,
+      branchName: access.branchName,
+      canMarkServiced: access.canMarkServiced,
+      canEditVehicles: access.canEditVehicles,
+      allowedGroupNames: access.allowedGroupNames,
+      email: user.email || "",
+    };
 
     try {
-      const snapshot = await getLiveCartrackSnapshot(user.id, config, { force });
+      const snapshot = await getLiveCartrackSnapshot(ownerAdminId, config, {
+        force,
+      });
+
+      if (access.role === "branch") {
+        const allowedSet = new Set(access.allowedVehicleKeys);
+        const filteredVehicles = snapshot.vehicles.filter((v) =>
+          allowedSet.has(v.vehicleKey)
+        );
+        const totalFleetKm =
+          Math.round(
+            filteredVehicles.reduce((sum, v) => sum + v.totalKmRun, 0) * 10
+          ) / 10;
+        const almostReached5000Count = filteredVehicles.filter(
+          (v) => v.almostReached5000
+        ).length;
+        const maintenanceAlertCount = filteredVehicles.filter(
+          (v) => v.highestSeverity !== "ok"
+        ).length;
+
+        const vehicleCustomizations: Record<string, (typeof config.vehicles)[string]> = {};
+        if (access.canEditVehicles) {
+          for (const v of filteredVehicles) {
+            if (config.vehicles[v.vehicleKey]) {
+              vehicleCustomizations[v.vehicleKey] = config.vehicles[v.vehicleKey];
+            }
+          }
+        }
+
+        return NextResponse.json({
+          configured: snapshot.configured,
+          fetchedAt: snapshot.fetchedAt,
+          vehicles: filteredVehicles,
+          totalFleetKm,
+          almostReached5000Count,
+          maintenanceAlertCount,
+          vehicleTypes: config.vehicleTypes,
+          maintenanceRules: config.maintenanceRules,
+          vehicleCustomizations,
+          groups: groupSummaries,
+          access: accessMeta,
+        });
+      }
+
       return NextResponse.json({
         ...snapshot,
         vehicleTypes: config.vehicleTypes,
         maintenanceRules: config.maintenanceRules,
+        vehicleCustomizations: config.vehicles,
+        groups: groupSummaries,
+        access: accessMeta,
       });
     } catch (apiError) {
       const message =
@@ -60,6 +122,8 @@ export async function GET(request: NextRequest) {
         maintenanceAlertCount: 0,
         vehicleTypes: config.vehicleTypes,
         maintenanceRules: config.maintenanceRules,
+        groups: groupSummaries,
+        access: accessMeta,
         error: message,
       });
     }

@@ -1,28 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { requireAdminAccess } from "@/lib/auth-access";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
 import { durableLoad } from "@/lib/dashboard-cache";
 import { parseProjectsCache } from "@/lib/projects-cache";
 import type { ProjectTreeNode } from "@/lib/ruijie";
 import { normalizePhone } from "@/lib/notify";
 import { inferRegion10Province } from "@/lib/geo";
-
-async function getUser(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => {
-      const [key, ...val] = c.trim().split("=");
-      return [key, val.join("=")];
-    })
-  );
-
-  const accessToken = cookies["sb-access-token"];
-  if (!accessToken) return null;
-
-  const supabase = getSupabaseServiceRole();
-  const { data } = await supabase.auth.getUser(accessToken);
-  return data.user;
-}
 
 type ContactRow = {
   id: string;
@@ -133,10 +117,9 @@ interface ContactsResponsePayload {
  */
 export async function GET(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const supabase = getSupabaseServiceRole();
     const cacheKey = contactsCacheKey(user.id);
@@ -372,10 +355,9 @@ function parseBody(
 /** POST /api/settings/contacts — create a contact incharge. */
 export async function POST(request: NextRequest) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const parsed = parseBody(await request.json());
     if ("error" in parsed) {
@@ -411,10 +393,9 @@ export async function POST(request: NextRequest) {
 /** PATCH /api/settings/contacts — update a contact incharge. */
 export async function PATCH(request: NextRequest) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const body = await request.json();
     if (!body.id) {
@@ -457,10 +438,9 @@ export async function PATCH(request: NextRequest) {
 /** DELETE /api/settings/contacts?id=… — remove a contact incharge. */
 export async function DELETE(request: NextRequest) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const id = new URL(request.url).searchParams.get("id");
     if (!id) {

@@ -2,8 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { authFetch } from "@/lib/auth-fetch";
-import Modal from "@/components/Modal";
 import ToastContainer, { ToastItem } from "@/components/Toast";
+import CartrackAccessManager from "@/components/CartrackAccessManager";
+import CartrackVehicleEditModal, {
+  type VehicleEditSavePayload,
+} from "@/components/CartrackVehicleEditModal";
 import {
   CARTRACK_REGIONAL_PRESETS,
   DEFAULT_CARTRACK_BASE_URL,
@@ -20,36 +23,6 @@ import {
 
 const INPUT_CLASS =
   "mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm bg-white";
-
-/** Resize uploaded vehicle photo to a small JPEG avatar so Supabase config stays tiny. */
-async function compressVehiclePhoto(file: File): Promise<string> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("Failed to read image file"));
-    reader.readAsDataURL(file);
-  });
-
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error("Unsupported image format"));
-    el.src = dataUrl;
-  });
-
-  const maxSize = 160;
-  const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
-  const w = Math.max(1, Math.round((img.width || maxSize) * scale));
-  const h = Math.max(1, Math.round((img.height || maxSize) * scale));
-
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas unavailable");
-  ctx.drawImage(img, 0, 0, w, h);
-  return canvas.toDataURL("image/jpeg", 0.8);
-}
 
 export default function CartrackSettings() {
   const [loading, setLoading] = useState(true);
@@ -80,15 +53,6 @@ export default function CartrackSettings() {
   const [editingVehicleKey, setEditingVehicleKey] = useState<string | null>(
     null
   );
-  const [editCustomName, setEditCustomName] = useState("");
-  const [editVehicleTypeId, setEditVehicleTypeId] = useState("");
-  const [editCustomAlertKm, setEditCustomAlertKm] = useState("");
-  const [editPhotoUrl, setEditPhotoUrl] = useState<string | null>(null);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [editAlreadyOilAtKm, setEditAlreadyOilAtKm] = useState("");
-  const [editLastServiceMap, setEditLastServiceMap] = useState<
-    Record<string, number>
-  >({});
 
   const [markingActionKey, setMarkingActionKey] = useState<string | null>(null);
 
@@ -351,94 +315,37 @@ export default function CartrackSettings() {
   }
 
   function openEditVehicle(v: CartrackVehicleCustomization) {
-    const primaryRule =
-      maintenanceRules.find(
-        (r) => r.id === "change-oil" || r.useVehicleTypeThreshold
-      ) || maintenanceRules[0];
-    const lastOil =
-      primaryRule && v.lastServiceKmByRule?.[primaryRule.id] != null
-        ? String(v.lastServiceKmByRule[primaryRule.id])
-        : "";
     setEditingVehicleKey(v.vehicleKey);
-    setEditCustomName(v.customName);
-    setEditVehicleTypeId(v.vehicleTypeId || vehicleTypes[0]?.id || "sedan");
-    setEditCustomAlertKm(
-      v.customAlertKm != null ? String(v.customAlertKm) : ""
-    );
-    setEditPhotoUrl(v.photoUrl || null);
-    setEditAlreadyOilAtKm(lastOil);
-    setEditLastServiceMap({ ...(v.lastServiceKmByRule || {}) });
-  }
-
-  async function handlePhotoSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      pushToast("error", "Please choose an image file (PNG, JPG, WebP).");
-      return;
-    }
-    setUploadingPhoto(true);
-    try {
-      const compressed = await compressVehiclePhoto(file);
-      setEditPhotoUrl(compressed);
-    } catch (err) {
-      pushToast(
-        "error",
-        err instanceof Error ? err.message : "Failed to process vehicle photo"
-      );
-    } finally {
-      setUploadingPhoto(false);
-    }
   }
 
   function closeEditVehicle() {
     setEditingVehicleKey(null);
   }
 
-  async function saveEditVehicle(e: React.FormEvent) {
-    e.preventDefault();
-    if (!editingVehicleKey) return;
-    const existing = vehicles[editingVehicleKey];
-    if (!existing) return;
-
-    const customAlertParsed =
-      editCustomAlertKm.trim() !== "" &&
-      Number.isFinite(Number(editCustomAlertKm))
-        ? Math.max(1, Number(editCustomAlertKm))
-        : null;
-
-    const nextLastMap = { ...editLastServiceMap };
-    const primaryRule =
-      maintenanceRules.find(
-        (r) => r.id === "change-oil" || r.useVehicleTypeThreshold
-      ) || maintenanceRules[0];
-    if (primaryRule && editAlreadyOilAtKm.trim() !== "") {
-      const parsedOilAt = Number(editAlreadyOilAtKm);
-      if (Number.isFinite(parsedOilAt) && parsedOilAt >= 0) {
-        nextLastMap[primaryRule.id] = Math.round(parsedOilAt * 10) / 10;
-      }
-    }
+  async function saveEditVehicle(
+    patch: VehicleEditSavePayload
+  ): Promise<boolean> {
+    const existing = vehicles[patch.vehicleKey];
+    if (!existing) return false;
 
     const nextVehicles: Record<string, CartrackVehicleCustomization> = {
       ...vehicles,
-      [editingVehicleKey]: {
+      [patch.vehicleKey]: {
         ...existing,
-        customName: editCustomName.trim(),
-        vehicleTypeId: editVehicleTypeId || existing.vehicleTypeId,
+        customName: patch.customName,
+        vehicleTypeId: patch.vehicleTypeId,
         manualOdometerKm: null,
         apiOdometerAtManualSave: null,
-        customAlertKm: customAlertParsed,
-        photoUrl: editPhotoUrl,
-        lastServiceKmByRule: nextLastMap,
+        customAlertKm: patch.customAlertKm,
+        photoUrl: patch.photoUrl,
+        lastServiceKmByRule: patch.lastServiceKmByRule,
       },
     };
     setVehicles(nextVehicles);
-    const ok = await persistConfig(
+    return persistConfig(
       { vehicles: nextVehicles },
-      `Updated "${editCustomName.trim() || existing.registration}"`
+      `Updated "${patch.customName || existing.registration}"`
     );
-    if (ok) closeEditVehicle();
   }
 
   async function handleMarkServiced(
@@ -480,12 +387,6 @@ export default function CartrackSettings() {
         applyConfig(data.config as CartrackPublicConfig);
       }
       notifyCartrackSettingsUpdated();
-      if (editingVehicleKey === v.vehicleKey) {
-        setEditLastServiceMap((prev) => ({
-          ...prev,
-          [ruleId]: Math.round(apiOdo * 10) / 10,
-        }));
-      }
       updateToast(
         toastId,
         "success",
@@ -1079,303 +980,24 @@ export default function CartrackSettings() {
         </div>
       </div>
 
+      {/* 5. Branch User Access Control & Vehicle Groups */}
+      <CartrackAccessManager />
+
       {/* Edit Vehicle Modal */}
-      <Modal
+      <CartrackVehicleEditModal
         open={Boolean(editingVehicle)}
-        title={`Edit Vehicle — ${editingVehicle?.customName || editingVehicle?.registration || ""}`}
+        vehicle={editingVehicle}
+        apiOdometerKm={
+          editingVehicle
+            ? liveApiOdometers[editingVehicle.vehicleKey] ?? null
+            : null
+        }
+        vehicleTypes={vehicleTypes}
+        maintenanceRules={maintenanceRules}
         onClose={closeEditVehicle}
-      >
-        {editingVehicle && (
-          <form onSubmit={saveEditVehicle} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-gray-50 border border-gray-200 rounded-lg p-3 text-xs">
-              <div>
-                <span className="text-gray-500">Registration / Plate:</span>{" "}
-                <strong className="font-mono text-gray-900">
-                  {editingVehicle.registration}
-                </strong>
-              </div>
-              <div>
-                <span className="text-gray-500">Cartrack API Odometer:</span>{" "}
-                <strong className="font-mono text-gray-900">
-                  {liveApiOdometers[editingVehicle.vehicleKey] != null
-                    ? `${liveApiOdometers[editingVehicle.vehicleKey]!.toLocaleString()} km`
-                    : "Waiting for live API"}
-                </strong>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1.5">
-                Vehicle Photo (shown on Cartrack Map)
-              </label>
-              <div className="flex flex-wrap items-center gap-3 p-3 border border-gray-200 rounded-lg bg-gray-50/70">
-                {editPhotoUrl ? (
-                  <img
-                    src={editPhotoUrl}
-                    alt={editCustomName || editingVehicle.registration}
-                    className="w-14 h-14 rounded-full object-cover border-2 border-gray-300 shrink-0"
-                  />
-                ) : (
-                  <div className="w-14 h-14 rounded-full bg-white border border-dashed border-gray-300 flex items-center justify-center text-xs text-gray-400 shrink-0">
-                    No photo
-                  </div>
-                )}
-                <div className="flex-1 min-w-[180px] space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="cursor-pointer px-3 py-1.5 text-xs font-medium text-blue-700 bg-white border border-blue-500 rounded hover:bg-blue-50">
-                      {uploadingPhoto ? "Processing..." : editPhotoUrl ? "Change Photo" : "Upload Photo"}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => void handlePhotoSelected(e)}
-                        className="hidden"
-                      />
-                    </label>
-                    {editPhotoUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setEditPhotoUrl(null)}
-                        className="px-2.5 py-1.5 text-xs font-medium text-red-600 bg-white border border-red-300 rounded hover:bg-red-50"
-                      >
-                        Remove Photo
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-gray-500">
-                    Border color on map: Green (moving), Blue (parked), Orange (nearly overdue), Red (overdue).
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700">
-                Custom Vehicle Name
-              </label>
-              <input
-                type="text"
-                value={editCustomName}
-                onChange={(e) => setEditCustomName(e.target.value)}
-                placeholder={editingVehicle.registration}
-                className={INPUT_CLASS}
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  Vehicle Type
-                </label>
-                <select
-                  value={editVehicleTypeId}
-                  onChange={(e) => setEditVehicleTypeId(e.target.value)}
-                  className={INPUT_CLASS}
-                >
-                  {vehicleTypes.map((vt) => (
-                    <option key={vt.id} value={vt.id}>
-                      {vt.name} ({vt.alertKm.toLocaleString()} km)
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700">
-                  Alert Override (km, optional)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  value={editCustomAlertKm}
-                  onChange={(e) => setEditCustomAlertKm(e.target.value)}
-                  placeholder="Use vehicle type default"
-                  className={INPUT_CLASS}
-                />
-              </div>
-            </div>
-
-            {/* Additional Form: Backdate Oil Change by Odometer */}
-            {(() => {
-              const apiOdo =
-                liveApiOdometers[editingVehicle.vehicleKey] ?? 0;
-              const selectedType =
-                vehicleTypes.find((t) => t.id === editVehicleTypeId) ||
-                vehicleTypes[0];
-              const alertStep =
-                editCustomAlertKm.trim() !== "" &&
-                Number.isFinite(Number(editCustomAlertKm))
-                  ? Math.max(1, Number(editCustomAlertKm))
-                  : selectedType?.alertKm ?? 4990;
-              const dueStep = Math.max(
-                selectedType?.dueKm ?? 5000,
-                alertStep
-              );
-              const parsedOilAt =
-                editAlreadyOilAtKm.trim() !== "" &&
-                Number.isFinite(Number(editAlreadyOilAtKm))
-                  ? Math.max(0, Number(editAlreadyOilAtKm))
-                  : 0;
-              const usedKm =
-                apiOdo >= parsedOilAt
-                  ? Math.round((apiOdo - parsedOilAt) * 10) / 10
-                  : 0;
-              const nextAlertOdo =
-                Math.round((parsedOilAt + alertStep) * 10) / 10;
-              const nextDueOdo =
-                Math.round((parsedOilAt + dueStep) * 10) / 10;
-
-              return (
-                <div className="border border-emerald-200 bg-emerald-50/50 rounded-lg p-3.5 space-y-2.5">
-                  <div>
-                    <h4 className="text-sm font-semibold text-emerald-900">
-                      Already Changed Oil? (Forgot to Update System)
-                    </h4>
-                    <p className="text-xs text-emerald-700 mt-0.5">
-                      Enter the odometer when the car last changed oil. The km
-                      already driven since then ({usedKm.toLocaleString()} km)
-                      counts toward the next oil change cycle.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-gray-700">
-                      Already change oil at (Odometer km)
-                    </label>
-                    <div className="mt-1 flex gap-2">
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.1"
-                        value={editAlreadyOilAtKm}
-                        onChange={(e) => {
-                          setEditAlreadyOilAtKm(e.target.value);
-                          if (oilRule) {
-                            const val =
-                              e.target.value.trim() === ""
-                                ? 0
-                                : Math.max(0, Number(e.target.value) || 0);
-                            setEditLastServiceMap((prev) => ({
-                              ...prev,
-                              [oilRule.id]: val,
-                            }));
-                          }
-                        }}
-                        placeholder="e.g. 4990 or 15000"
-                        className="flex-1 px-3 py-2 border border-gray-300 rounded-md shadow-sm text-sm bg-white font-mono"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const vStr = String(Math.round(apiOdo * 10) / 10);
-                          setEditAlreadyOilAtKm(vStr);
-                          if (oilRule) {
-                            setEditLastServiceMap((prev) => ({
-                              ...prev,
-                              [oilRule.id]: Math.round(apiOdo * 10) / 10,
-                            }));
-                          }
-                        }}
-                        className="px-3 py-2 text-xs font-medium text-emerald-700 bg-white border border-emerald-500 rounded-md hover:bg-emerald-50 shrink-0"
-                      >
-                        Use API Odo ({apiOdo.toLocaleString()} km)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1 text-xs">
-                    <div className="bg-white border border-emerald-200 rounded px-2.5 py-1.5">
-                      <div className="text-gray-500">Used km so far</div>
-                      <div className="font-mono font-bold text-gray-900">
-                        {usedKm.toLocaleString()} km
-                      </div>
-                    </div>
-                    <div className="bg-white border border-emerald-200 rounded px-2.5 py-1.5">
-                      <div className="text-gray-500">Next Alert at</div>
-                      <div className="font-mono font-bold text-amber-700">
-                        {nextAlertOdo.toLocaleString()} km
-                      </div>
-                    </div>
-                    <div className="bg-white border border-emerald-200 rounded px-2.5 py-1.5">
-                      <div className="text-gray-500">New Change Oil Due</div>
-                      <div className="font-mono font-bold text-emerald-700">
-                        {nextDueOdo.toLocaleString()} km
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {maintenanceRules.filter((r) => r.id !== oilRule?.id).length > 0 && (
-              <div className="border-t border-gray-200 pt-3 space-y-2">
-                <p className="text-xs font-semibold text-gray-700">
-                  Other Maintenance Last-Done Odometer (km)
-                </p>
-                {maintenanceRules
-                  .filter((r) => r.id !== oilRule?.id)
-                  .map((r) => {
-                    const apiOdo =
-                      liveApiOdometers[editingVehicle.vehicleKey] ?? 0;
-                    const lastDone = editLastServiceMap[r.id] ?? 0;
-                    return (
-                      <div
-                        key={r.id}
-                        className="flex flex-wrap items-center justify-between gap-2 border border-gray-200 rounded p-2 text-xs"
-                      >
-                        <span className="font-medium text-gray-800">
-                          {r.name}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.1"
-                            value={lastDone}
-                            onChange={(e) =>
-                              setEditLastServiceMap((prev) => ({
-                                ...prev,
-                                [r.id]: Math.max(0, Number(e.target.value) || 0),
-                              }))
-                            }
-                            className="w-28 px-2 py-1 border border-gray-300 rounded font-mono"
-                            title="Odometer reading when this maintenance was last completed"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditLastServiceMap((prev) => ({
-                                ...prev,
-                                [r.id]: Math.round(apiOdo * 10) / 10,
-                              }))
-                            }
-                            className="px-2 py-1 text-emerald-700 border border-emerald-500 rounded hover:bg-emerald-50"
-                          >
-                            Set to API ({apiOdo.toLocaleString()} km)
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-3 border-t border-gray-200">
-              <button
-                type="button"
-                onClick={closeEditVehicle}
-                className="px-4 py-2 text-sm font-medium text-gray-600 bg-white border border-gray-400 rounded-md hover:bg-gray-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700"
-              >
-                Save Vehicle
-              </button>
-            </div>
-          </form>
-        )}
-      </Modal>
+        onSave={saveEditVehicle}
+        onError={(msg) => pushToast("error", msg)}
+      />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>

@@ -1,33 +1,16 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { requireAdminAccess } from "@/lib/auth-access";
 import { cacheClear } from "@/lib/cache";
 import { durableClear, durableMarkStale } from "@/lib/dashboard-cache";
 import { expandSelectionToLeaves, fetchProjectTree, getRateLimitStatus } from "@/lib/ruijie";
 import { parseProjectsCache } from "@/lib/projects-cache";
 
-async function getUser(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => {
-      const [key, ...val] = c.trim().split("=");
-      return [key, val.join("=")];
-    })
-  );
-
-  const accessToken = cookies["sb-access-token"];
-  if (!accessToken) return null;
-
-  const supabase = getSupabaseServiceRole();
-  const { data } = await supabase.auth.getUser(accessToken);
-  return data.user;
-}
-
 export async function GET(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const supabase = getSupabaseServiceRole();
     const { data, error } = await supabase
@@ -112,10 +95,9 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const raw = await request.json();
     const name = typeof raw.name === "string" ? raw.name.trim() : "";
@@ -166,10 +148,9 @@ export async function POST(request: Request) {
 
 export async function PATCH(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const { id, isActive } = await request.json();
 
@@ -212,10 +193,9 @@ export async function PATCH(request: Request) {
 
 export async function DELETE(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");

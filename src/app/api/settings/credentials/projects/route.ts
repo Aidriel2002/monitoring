@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { requireAdminAccess } from "@/lib/auth-access";
 import { cacheClear } from "@/lib/cache";
 import { durableClear } from "@/lib/dashboard-cache";
 import {
@@ -15,30 +16,12 @@ import {
   ProjectsCache,
 } from "@/lib/projects-cache";
 
-async function getUser(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => {
-      const [key, ...val] = c.trim().split("=");
-      return [key, val.join("=")];
-    })
-  );
-
-  const accessToken = cookies["sb-access-token"];
-  if (!accessToken) return null;
-
-  const supabase = getSupabaseServiceRole();
-  const { data } = await supabase.auth.getUser(accessToken);
-  return data.user;
-}
-
 // GET: List available projects for a credential
 export async function GET(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const { searchParams } = new URL(request.url);
     const credentialId = searchParams.get("credentialId");
@@ -152,10 +135,9 @@ export async function GET(request: Request) {
 // POST: Save selected project IDs for a credential
 export async function POST(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const body = await request.json();
     const { credentialId, selectedGroupIds } = body;

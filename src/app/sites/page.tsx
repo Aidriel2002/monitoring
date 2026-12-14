@@ -126,6 +126,10 @@ export default function SitesPage() {
     async function load() {
       try {
         const res = await authFetch("/api/dashboard");
+        if (res.status === 403) {
+          router.replace("/cartrack");
+          return;
+        }
         if (res.status === 401) {
           setAuthExpired(true);
           return;

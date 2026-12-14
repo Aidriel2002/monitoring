@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cacheGet, cacheSet } from "@/lib/cache";
-import { getSupabaseServiceRole } from "@/lib/supabase";
+import {
+  requireAdminAccess,
+  requireAuthenticatedAccess,
+} from "@/lib/auth-access";
 import { fetchRawCartrackVehicles } from "@/lib/cartrack";
 import { loadCartrackConfig, saveCartrackConfig } from "@/lib/cartrack-store";
 import {
@@ -12,31 +15,12 @@ import {
 
 const TEST_COOLDOWN_MS = 10_000;
 
-async function getUser(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => {
-      const [key, ...val] = c.trim().split("=");
-      return [key, val.join("=")];
-    })
-  );
-
-  const accessToken = cookies["sb-access-token"];
-  if (!accessToken) return null;
-
-  const supabase = getSupabaseServiceRole();
-  const { data } = await supabase.auth.getUser(accessToken);
-  return data.user;
-}
-
 export async function GET(request: Request) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
 
-    const cfg = await loadCartrackConfig(user.id);
+    const cfg = await loadCartrackConfig(auth.user.id);
     return NextResponse.json({ config: toPublicCartrackConfig(cfg) });
   } catch (error) {
     console.error("Error loading Cartrack settings:", error);
@@ -49,10 +33,9 @@ export async function GET(request: Request) {
 
 export async function PUT(request: NextRequest) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const body = (await request.json().catch(() => null)) as Partial<
       CartrackConfig & { clearPassword?: boolean }
@@ -114,10 +97,9 @@ export async function PUT(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAuthenticatedAccess(request);
+    if (!auth.ok) return auth.response;
+    const { user, access } = auth;
 
     const body = (await request.json().catch(() => null)) as Record<
       string,
@@ -125,9 +107,14 @@ export async function POST(request: NextRequest) {
     > | null;
     const action = typeof body?.action === "string" ? body.action : "";
 
-    const existing = await loadCartrackConfig(user.id);
-
     if (action === "test") {
+      if (access.role !== "admin") {
+        return NextResponse.json(
+          { error: "Forbidden: administrator access required" },
+          { status: 403 }
+        );
+      }
+      const existing = await loadCartrackConfig(user.id);
       const testCooldownKey = `cartrack-test-cooldown:${user.id}`;
       const lockedUntil = cacheGet<number>(testCooldownKey);
       if (lockedUntil && lockedUntil > Date.now()) {
@@ -218,6 +205,21 @@ export async function POST(request: NextRequest) {
         typeof body?.ruleId === "string" ? body.ruleId.trim() : "";
       const completedAtKm = Number(body?.completedAtKm);
 
+      if (access.role === "branch") {
+        if (
+          !access.canMarkServiced ||
+          !access.allowedVehicleKeys.includes(vehicleKey)
+        ) {
+          return NextResponse.json(
+            { error: "Forbidden: you do not have permission to update this vehicle" },
+            { status: 403 }
+          );
+        }
+      }
+
+      const ownerAdminId = access.adminUserId;
+      const existing = await loadCartrackConfig(ownerAdminId);
+
       if (!vehicleKey || !ruleId || !Number.isFinite(completedAtKm) || completedAtKm < 0) {
         return NextResponse.json(
           { error: "Invalid vehicleKey, ruleId, or completedAtKm" },
@@ -240,7 +242,7 @@ export async function POST(request: NextRequest) {
         lastServiceKmByRule: {},
       };
 
-      const saved = await saveCartrackConfig(user.id, {
+      const saved = await saveCartrackConfig(ownerAdminId, {
         ...existing,
         vehicles: {
           ...existing.vehicles,
@@ -256,7 +258,146 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         ok: true,
-        config: toPublicCartrackConfig(saved),
+        ...(access.role === "admin"
+          ? { config: toPublicCartrackConfig(saved) }
+          : {}),
+      });
+    }
+
+    if (action === "updateVehicle") {
+      const vehicleKey =
+        typeof body?.vehicleKey === "string" ? body.vehicleKey.trim() : "";
+      if (!vehicleKey) {
+        return NextResponse.json(
+          { error: "vehicleKey is required" },
+          { status: 400 }
+        );
+      }
+
+      if (access.role === "branch") {
+        if (
+          !access.canEditVehicles ||
+          !access.allowedVehicleKeys.includes(vehicleKey)
+        ) {
+          return NextResponse.json(
+            {
+              error:
+                "Forbidden: you do not have permission to edit this vehicle",
+            },
+            { status: 403 }
+          );
+        }
+      }
+
+      const ownerAdminId = access.adminUserId;
+      const existing = await loadCartrackConfig(ownerAdminId);
+
+      // Branch accounts can only update existing vehicles assigned to them, never add arbitrary or delete vehicles.
+      const prevVehicle = existing.vehicles[vehicleKey];
+      if (access.role === "branch" && !prevVehicle) {
+        return NextResponse.json(
+          { error: "Vehicle configuration not found" },
+          { status: 404 }
+        );
+      }
+
+      const validTypeIds = new Set(existing.vehicleTypes.map((t) => t.id));
+      const requestedTypeId =
+        typeof body?.vehicleTypeId === "string"
+          ? body.vehicleTypeId.trim()
+          : "";
+      const nextTypeId = validTypeIds.has(requestedTypeId)
+        ? requestedTypeId
+        : prevVehicle?.vehicleTypeId || existing.vehicleTypes[0]?.id || "sedan";
+
+      const customName =
+        typeof body?.customName === "string"
+          ? body.customName.trim().slice(0, 80)
+          : prevVehicle?.customName || "";
+
+      let customAlertKm: number | null = prevVehicle?.customAlertKm ?? null;
+      if (body?.customAlertKm === null || body?.customAlertKm === "") {
+        customAlertKm = null;
+      } else if (body?.customAlertKm !== undefined) {
+        const parsed = Number(body.customAlertKm);
+        if (!Number.isFinite(parsed) || parsed < 1) {
+          return NextResponse.json(
+            { error: "Custom alert km must be a positive number" },
+            { status: 400 }
+          );
+        }
+        customAlertKm = Math.round(parsed * 10) / 10;
+      }
+
+      let photoUrl: string | null = prevVehicle?.photoUrl ?? null;
+      if (body?.photoUrl === null || body?.photoUrl === "") {
+        photoUrl = null;
+      } else if (typeof body?.photoUrl === "string") {
+        const trimmedPhoto = body.photoUrl.trim();
+        const isSafeDataImage =
+          trimmedPhoto.startsWith("data:image/") && trimmedPhoto.length <= 200_000;
+        const isHttpsUrl = trimmedPhoto.startsWith("https://");
+        if (!isSafeDataImage && !isHttpsUrl) {
+          return NextResponse.json(
+            { error: "Invalid vehicle photo format or size limit exceeded" },
+            { status: 400 }
+          );
+        }
+        photoUrl = trimmedPhoto;
+      }
+
+      const nextLastService: Record<string, number> = {
+        ...(prevVehicle?.lastServiceKmByRule || {}),
+      };
+      if (
+        body?.lastServiceKmByRule &&
+        typeof body.lastServiceKmByRule === "object"
+      ) {
+        for (const [ruleId, rawVal] of Object.entries(
+          body.lastServiceKmByRule as Record<string, unknown>
+        )) {
+          const num = Number(rawVal);
+          if (Number.isFinite(num) && num >= 0) {
+            nextLastService[ruleId] = Math.round(num * 10) / 10;
+          }
+        }
+      }
+
+      const baseVehicle = prevVehicle || {
+        vehicleKey,
+        vehicleId: typeof body?.vehicleId === "string" ? body.vehicleId : null,
+        registration:
+          typeof body?.registration === "string" && body.registration.trim()
+            ? body.registration.trim()
+            : vehicleKey,
+        customName: "",
+        vehicleTypeId: nextTypeId,
+        manualOdometerKm: null,
+        apiOdometerAtManualSave: null,
+        lastServiceKmByRule: {},
+      };
+
+      const saved = await saveCartrackConfig(ownerAdminId, {
+        ...existing,
+        vehicles: {
+          ...existing.vehicles,
+          [vehicleKey]: {
+            ...baseVehicle,
+            customName,
+            vehicleTypeId: nextTypeId,
+            customAlertKm,
+            photoUrl,
+            lastServiceKmByRule: nextLastService,
+          },
+        },
+      });
+
+      return NextResponse.json({
+        ok: true,
+        vehicle: saved.vehicles[vehicleKey],
+        ...(access.role === "admin"
+          ? { config: toPublicCartrackConfig(saved) }
+          : {}),
       });
     }
 

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { requireAdminAccess } from "@/lib/auth-access";
 import {
   fetchProjectTree,
   getRateLimitStatus,
@@ -13,23 +14,6 @@ import { cacheClear } from "@/lib/cache";
 import { durableMarkStale } from "@/lib/dashboard-cache";
 import { broadcastDashboardUpdate } from "@/lib/realtime";
 
-async function getUser(request: Request) {
-  const cookieHeader = request.headers.get("cookie") || "";
-  const cookies = Object.fromEntries(
-    cookieHeader.split(";").map((c) => {
-      const [key, ...val] = c.trim().split("=");
-      return [key, val.join("=")];
-    })
-  );
-
-  const accessToken = cookies["sb-access-token"];
-  if (!accessToken) return null;
-
-  const supabase = getSupabaseServiceRole();
-  const { data } = await supabase.auth.getUser(accessToken);
-  return data.user;
-}
-
 /**
  * POST /api/settings/credentials/fetch
  * Body: { credentialId }
@@ -41,10 +25,9 @@ async function getUser(request: Request) {
 export async function POST(request: NextRequest) {
   let credentials: RuijieCredentials | undefined;
   try {
-    const user = await getUser(request);
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const auth = await requireAdminAccess(request);
+    if (!auth.ok) return auth.response;
+    const user = auth.user;
 
     const { credentialId } = await request.json();
     if (!credentialId) {

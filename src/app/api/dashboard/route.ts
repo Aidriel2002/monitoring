@@ -1,5 +1,7 @@
 import { NextResponse, after } from "next/server";
+import type { User } from "@supabase/supabase-js";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { resolveUserAccessInfo } from "@/lib/auth-access";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
 import { durableLoad, durableSave } from "@/lib/dashboard-cache";
 import {
@@ -70,7 +72,7 @@ export interface RateLimitedCredential {
 }
 
 interface ResolvedUser {
-  user: { id: string } | null;
+  user: User | null;
   /** Present when the access token was expired and the refresh token renewed it. */
   refreshedTokens?: { accessToken: string; refreshToken: string };
 }
@@ -372,6 +374,13 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
     const user = resolved.user;
+    const access = await resolveUserAccessInfo(user);
+    if (access.role === "branch") {
+      return NextResponse.json(
+        { error: "Forbidden: administrator access required" },
+        { status: 403 }
+      );
+    }
     userId = user.id;
     refreshedTokens = resolved.refreshedTokens;
 

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { resolveUserAccessInfo } from "@/lib/auth-access";
 
 export async function POST(request: Request) {
   try {
@@ -22,9 +23,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 401 });
     }
 
+    const access = await resolveUserAccessInfo(data.user, { force: true });
+    if (access.role === "branch" && !access.isActive) {
+      return NextResponse.json(
+        { error: "This branch account has been deactivated by an administrator." },
+        { status: 403 }
+      );
+    }
+
+    const redirectTo = access.role === "branch" ? "/cartrack" : "/dashboard";
+
     const response = NextResponse.json({
       user: data.user,
       session: data.session,
+      role: access.role,
+      branchName: access.branchName,
+      redirectTo,
     });
 
     // Set auth cookie
