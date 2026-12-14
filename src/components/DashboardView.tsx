@@ -304,10 +304,10 @@ function groupOfflineSites(
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
 
-/** Stable badge style for a province name (bordered pill, light mode). */
+/** Muted architectural tag style for a province name. */
 function provinceBadgeClass(province?: string): string {
-  if (!province) return "border border-gray-300 bg-gray-100 text-gray-600";
-  return "border border-emerald-300 bg-emerald-50 text-emerald-700";
+  if (!province) return "border border-slate-200 bg-slate-100 text-slate-600";
+  return "border border-slate-200 bg-slate-50 text-slate-700";
 }
 
 /** Region X (Northern Mindanao) provinces the map tour may visit. */
@@ -795,137 +795,141 @@ export default function DashboardView({
   );
 
   return (
-    <div className="min-h-screen w-full bg-gray-100 flex flex-col p-4 gap-4 lg:h-screen lg:overflow-hidden">
-      <div className="w-full flex-1 min-h-0 flex flex-col gap-4">
-        <header className="shrink-0 flex flex-wrap justify-between items-center gap-3">
-          <div className="flex flex-wrap items-center gap-4">
+    <div className="min-h-screen w-full bg-[#F4F5F7] text-slate-900 flex flex-col lg:h-screen lg:overflow-hidden">
+      {/* Top Command Bar */}
+      <header className="shrink-0 bg-white border-b border-slate-200 px-4 lg:px-5 py-2.5 flex flex-wrap justify-between items-center gap-3">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-2 h-6 rounded-sm bg-slate-900 shrink-0" />
             <div>
-              <h1 className="text-2xl font-bold text-gray-900">
-                Multifactors Sales Monitoring
+              <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
+                Multifactors Network Monitoring
               </h1>
-              <p className="text-sm text-gray-500 mt-1">
-                {currentDate}, {currentTime}
+              <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                {currentDate} · {currentTime}
               </p>
             </div>
-            <nav
-              aria-label="Primary dashboard tabs"
-              className="inline-flex rounded-lg bg-white border border-gray-200 p-1 shadow-sm"
-            >
-              <button
-                type="button"
-                onClick={() => router.push("/dashboard")}
-                className="px-3.5 py-1.5 text-sm font-semibold rounded-md bg-blue-600 text-white"
-              >
-                Monitoring
-              </button>
-              <button
-                type="button"
-                onClick={() => router.push("/cartrack")}
-                className="px-3.5 py-1.5 text-sm font-medium rounded-md text-gray-600 hover:bg-gray-100 inline-flex items-center gap-1.5"
-              >
-                Cartrack
-                {cartrackBadgeCount > 0 && (
-                  <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-red-600 text-white">
-                    {cartrackBadgeCount}
-                  </span>
-                )}
-              </button>
-            </nav>
           </div>
-          <div className="flex items-center gap-3">
-            {/* Always rendered — a failed/ pending first fetch previously hid
-                the countdown entirely (lastRefresh gate) and, with no deadline
-                written, left it with nothing to count down to. */}
-            <span className="text-xs text-gray-500">
-              Updating in {Math.floor(refreshCountdown / 60)}:
-              {String(refreshCountdown % 60).padStart(2, "0")}
-            </span>
-            <button
-              onClick={() => fetchAll(true)}
-              disabled={refreshDisabled}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
-            >
-              {refreshing ? (
-                <>
-                  <svg
-                    className="animate-spin h-4 w-4"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    />
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
-                    />
-                  </svg>
-                  Syncing...
-                </>
-              ) : manualCooldown > 0 ? (
-                `Sync data (${manualCooldown}s)`
-              ) : (
-                "Sync data"
-              )}
-            </button>
-            <button
-              onClick={() => router.push("/sites")}
-              className="px-4 py-2 text-sm font-medium text-blue-600 bg-white border border-blue-500 rounded-md shadow-sm hover:bg-blue-50"
-            >
-              All sites
-            </button>
-            <div className="relative" ref={profileRef}>
-              <button
-                onClick={() => setProfileOpen((o) => !o)}
-                aria-label="Profile menu"
-                className="w-10 h-10 rounded-full bg-transparent text-blue-600 border border-blue-600 flex items-center justify-center hover:bg-blue-50 focus:outline-none focus:ring-2 focus:ring-blue-400"
-              >
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                </svg>
-              </button>
-              {profileOpen && (
-                <div className="absolute right-0 top-full mt-2 w-44 bg-white border border-gray-200 rounded-md shadow-lg z-20 p-1 space-y-1">
-                  <button
-                    onClick={() => {
-                      setProfileOpen(false);
-                      router.push("/settings");
-                    }}
-                    className="w-full text-left px-4 py-2 text-sm text-blue-600 bg-transparent rounded hover:bg-blue-50"
-                  >
-                    Settings
-                  </button>
-                  <button
-                    onClick={() => {
-                      setProfileOpen(false);
-                      handleLogout();
-                    }}
-                    className="w-full text-left px-4 py-2 text-sm text-red-600 bg-transparent rounded hover:bg-red-50"
-                  >
-                    Logout
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </header>
 
+          <nav
+            aria-label="Primary dashboard tabs"
+            className="inline-flex rounded-md bg-slate-100 border border-slate-200 p-0.5"
+          >
+            <button
+              type="button"
+              onClick={() => router.push("/dashboard")}
+              className="px-3 py-1 text-xs font-semibold rounded bg-white text-slate-900 border border-slate-200/80 shadow-2xs"
+            >
+              Network Monitoring
+            </button>
+            <button
+              type="button"
+              onClick={() => router.push("/cartrack")}
+              className="px-3 py-1 text-xs font-medium rounded text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 transition-colors"
+            >
+              Cartrack Fleet
+              {cartrackBadgeCount > 0 && (
+                <span className="inline-flex items-center justify-center px-1.5 py-0.25 text-[10px] font-mono tabular-nums font-semibold rounded bg-red-600 text-white">
+                  {cartrackBadgeCount}
+                </span>
+              )}
+            </button>
+          </nav>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 px-2 py-1 bg-slate-50 border border-slate-200 rounded">
+            Next sync {Math.floor(refreshCountdown / 60)}:
+            {String(refreshCountdown % 60).padStart(2, "0")}
+          </span>
+          <button
+            onClick={() => fetchAll(true)}
+            disabled={refreshDisabled}
+            className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+          >
+            {refreshing ? (
+              <>
+                <svg
+                  className="animate-spin h-3.5 w-3.5"
+                  xmlns="http://www.w3.org/2000/svg"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <circle
+                    className="opacity-25"
+                    cx="12"
+                    cy="12"
+                    r="10"
+                    stroke="currentColor"
+                    strokeWidth="4"
+                  />
+                  <path
+                    className="opacity-75"
+                    fill="currentColor"
+                    d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
+                  />
+                </svg>
+                Syncing...
+              </>
+            ) : manualCooldown > 0 ? (
+              `Sync data (${manualCooldown}s)`
+            ) : (
+              "Sync data"
+            )}
+          </button>
+          <button
+            onClick={() => router.push("/sites")}
+            className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+          >
+            All Sites
+          </button>
+          <div className="relative" ref={profileRef}>
+            <button
+              onClick={() => setProfileOpen((o) => !o)}
+              aria-label="Account menu"
+              className="h-8 px-2.5 rounded-md bg-white text-slate-700 border border-slate-300 flex items-center gap-1.5 hover:bg-slate-50 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-slate-400"
+            >
+              <svg className="w-3.5 h-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+              </svg>
+              <span className="hidden sm:inline">Admin</span>
+            </button>
+            {profileOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-44 bg-white border border-slate-200 rounded-md shadow-lg z-20 p-1 space-y-0.5">
+                <button
+                  onClick={() => {
+                    setProfileOpen(false);
+                    router.push("/settings");
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-xs font-medium text-slate-700 rounded hover:bg-slate-100"
+                >
+                  Settings
+                </button>
+                <button
+                  onClick={() => {
+                    setProfileOpen(false);
+                    handleLogout();
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-xs font-medium text-red-600 rounded hover:bg-red-50"
+                >
+                  Logout
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="w-full flex-1 min-h-0 flex flex-col px-4 py-3 gap-3">
         {authExpired && (
-          <div className="shrink-0 bg-red-50 border border-red-200 rounded-lg p-4 flex items-center justify-between">
-            <p className="text-red-800 font-medium">
+          <div className="shrink-0 bg-red-50/80 border border-red-200 rounded-md px-4 py-2.5 flex items-center justify-between">
+            <p className="text-xs text-red-800 font-medium">
               Your session has expired. You stay signed in until you log out.
             </p>
             <button
               onClick={() => router.push("/login")}
-              className="px-4 py-2 text-sm font-medium text-red-600 bg-transparent border border-red-600 rounded-md hover:bg-red-50 shrink-0 ml-4"
+              className="px-3 py-1 text-xs font-medium text-red-700 bg-white border border-red-300 rounded hover:bg-red-50 shrink-0 ml-4"
             >
               Log in again
             </button>
@@ -933,125 +937,155 @@ export default function DashboardView({
         )}
 
         {rateLimited && (
-          <div className="shrink-0 bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-            <p className="text-yellow-800 font-medium">Rate limited by Ruijie API</p>
-            <p className="text-yellow-700 text-sm">
-              Auto-refresh paused. Wait a few minutes then click Sync Data.
+          <div className="shrink-0 bg-amber-50/80 border border-amber-200 rounded-md px-4 py-2.5 flex items-center justify-between gap-2">
+            <p className="text-xs text-amber-900 font-medium">
+              Rate limited by Ruijie API — auto-refresh paused. Wait a few minutes then click Sync Data.
             </p>
           </div>
         )}
 
         {syncFailed && (
-          <div className="shrink-0 bg-red-50 border border-red-200 rounded-lg p-4">
-            <p className="text-red-800 font-medium">
-              Sync failed — retrying in{" "}
+          <div className="shrink-0 bg-red-50/80 border border-red-200 rounded-md px-4 py-2.5">
+            <p className="text-xs text-red-800 font-medium">
+              Sync failed — retrying automatically in{" "}
               {SYNC_RETRY_BACKOFF_SECONDS[
                 Math.min(failCount - 1, SYNC_RETRY_BACKOFF_SECONDS.length - 1)
               ] ?? SYNC_RETRY_BACKOFF_SECONDS[0]}
-              s.
-            </p>
-            <p className="text-red-700 text-sm">
-              Dashboard data may be outdated. This page retries automatically.
+              s. Dashboard shows last known state.
             </p>
           </div>
         )}
 
         {limitedCreds.length > 0 && (
-          <div className="shrink-0 bg-orange-50 border border-orange-200 rounded-lg p-4">
-            <p className="text-orange-800 font-medium">
-              API quota limit reached — showing last known data
+          <div className="shrink-0 bg-amber-50/80 border border-amber-200 rounded-md px-4 py-2.5">
+            <p className="text-xs text-amber-900 font-semibold">
+              API quota limit reached — displaying cached site status
             </p>
-            <ul className="mt-2 space-y-1">
+            <ul className="mt-1 space-y-0.5">
               {limitedCreds.map((c) => (
-                <li key={c.id} className="text-sm text-orange-700">
-                  <span className="font-semibold">{c.name}</span> hit its
-                  Ruijie API quota
+                <li key={c.id} className="text-xs text-amber-800">
+                  <span className="font-semibold">{c.name}</span> hit Ruijie quota
                   {c.retryInSeconds > 0
                     ? ` — retrying in ${c.retryInSeconds}s`
                     : ""}
-                  . Sites below for this API are the last known status.
                 </li>
               ))}
             </ul>
           </div>
         )}
 
-        <div className="shrink-0 bg-white rounded-xl border border-gray-200 shadow-sm px-5 py-4 flex flex-wrap items-center justify-between gap-x-8 gap-y-4">
-          <div className="flex flex-wrap gap-x-8 gap-y-3">
-            <div>
-              <p className="text-3xl font-bold leading-none text-blue-600">
-                {projects.length}
+        {/* Network Telemetry Strip */}
+        <section
+          aria-label="Network uptime summary"
+          className="shrink-0 bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-slate-200"
+        >
+          <div className="px-4 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                Total Sites
               </p>
-              <p className="text-xs text-gray-500 mt-1.5">Sites</p>
+              <span className="text-[10.5px] font-mono tabular-nums text-emerald-700 font-medium">
+                {sitesPct.toFixed(1)}%
+              </span>
             </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-red-500">
-                {fullyOfflineSites}
-              </p>
-              <p className="text-xs text-gray-500 mt-1.5">Offline sites</p>
+            <p className="text-xl font-semibold tabular-nums text-slate-900 mt-1">
+              {projects.length}
+            </p>
+            <div className="h-1 bg-slate-100 rounded-full overflow-hidden mt-1.5">
+              <div
+                className="h-full bg-emerald-600 rounded-full transition-all duration-500"
+                style={{ width: `${sitesPct}%` }}
+              />
             </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-amber-600">
-                {partiallyOfflineSites}
+          </div>
+
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Offline Sites
+            </p>
+            <p
+              className={`text-xl font-semibold tabular-nums mt-1 ${
+                fullyOfflineSites > 0 ? "text-red-600" : "text-slate-900"
+              }`}
+            >
+              {fullyOfflineSites}
+            </p>
+            <p className="text-[10.5px] font-mono text-slate-400 mt-1">
+              {sitesOnline} of {projects.length} online
+            </p>
+          </div>
+
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Partial Offline
+            </p>
+            <p
+              className={`text-xl font-semibold tabular-nums mt-1 ${
+                partiallyOfflineSites > 0 ? "text-amber-600" : "text-slate-900"
+              }`}
+            >
+              {partiallyOfflineSites}
+            </p>
+            <p className="text-[10.5px] font-mono text-slate-400 mt-1">
+              Mixed device status
+            </p>
+          </div>
+
+          <div className="px-4 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+                Total Devices
               </p>
-              <p className="text-xs text-gray-500 mt-1.5">
-                Partially offline
-              </p>
+              <span className="text-[10.5px] font-mono tabular-nums text-emerald-700 font-medium">
+                {devicesPct.toFixed(1)}%
+              </span>
             </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-gray-900">
-                {totalDevices}
-              </p>
-              <p className="text-xs text-gray-500 mt-1.5">Total devices</p>
+            <p className="text-xl font-semibold tabular-nums text-slate-900 mt-1">
+              {totalDevices}
+            </p>
+            <div className="h-1 bg-slate-100 rounded-full overflow-hidden mt-1.5">
+              <div
+                className="h-full bg-emerald-600 rounded-full transition-all duration-500"
+                style={{ width: `${devicesPct}%` }}
+              />
             </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-green-600">
+          </div>
+
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Devices Online
+            </p>
+            <div className="flex items-baseline gap-2 mt-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+              <p className="text-xl font-semibold tabular-nums text-slate-900">
                 {totalOnline}
               </p>
-              <p className="text-xs text-gray-500 mt-1.5">Online</p>
             </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-red-500">
-                {totalOffline}
-              </p>
-              <p className="text-xs text-gray-500 mt-1.5">Offline devices</p>
-            </div>
+            <p className="text-[10.5px] font-mono text-slate-400 mt-1">
+              Active endpoints
+            </p>
           </div>
-          <div className="flex flex-col gap-3 min-w-[260px] flex-1 max-w-2xl">
-            <div>
-              <div className="flex items-center justify-between text-xs mb-1">
-                <span className="text-gray-600">Sites online</span>
-                <span className="text-gray-500">
-                  {sitesOnline} of {projects.length} · {sitesPct.toFixed(1)}%
-                </span>
-              </div>
-              <div className="h-2 bg-red-200 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-emerald-500 rounded-full transition-all duration-500"
-                  style={{ width: `${sitesPct}%` }}
-                />
-              </div>
-            </div>
-            <div>
-              <div className="flex items-center justify-between text-xs mb-1">
-                <span className="text-gray-600">Devices online</span>
-                <span className="text-gray-500">
-                  {totalOnline} of {totalDevices} · {devicesPct.toFixed(1)}%
-                </span>
-              </div>
-              <div className="h-2 bg-red-200 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-emerald-500 rounded-full transition-all duration-500"
-                  style={{ width: `${devicesPct}%` }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
 
-        <main className="flex-1 min-h-0 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)]">
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Offline Devices
+            </p>
+            <p
+              className={`text-xl font-semibold tabular-nums mt-1 ${
+                totalOffline > 0 ? "text-red-600" : "text-slate-900"
+              }`}
+            >
+              {totalOffline}
+            </p>
+            <p className="text-[10.5px] font-mono text-slate-400 mt-1">
+              Requires attention
+            </p>
+          </div>
+        </section>
+
+        <main className="flex-1 min-h-0 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)]">
           {/* Left column: site map — auto-tours every site, one per 30s */}
-          <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden h-[300px] lg:h-auto lg:row-span-2 min-h-0">
+          <div className="bg-white rounded-lg border border-slate-200 overflow-hidden h-[300px] lg:h-auto lg:row-span-2 min-h-0">
             <DashboardMap
               sites={mapSites}
               active={isActive}
@@ -1059,47 +1093,49 @@ export default function DashboardView({
             />
           </div>
 
-          {/* Offline breakdown: By province + By project — two lists in one card */}
-          <div className="lg:col-span-2 bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-gray-100">
+          {/* Offline breakdown: By province + By project */}
+          <div className="lg:col-span-2 bg-white rounded-lg border border-slate-200 overflow-hidden grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
             {/* By province */}
             <div className="flex flex-col min-h-0">
-              <div className="px-3.5 py-2.5 border-b border-gray-100 shrink-0 flex items-center justify-between gap-2">
-                <h2 className="text-[13px] font-semibold text-gray-900">
-                  By province
-                  <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-red-100 text-red-600 text-xs font-semibold">
+              <div className="px-3.5 py-2 bg-slate-50/80 border-b border-slate-200 shrink-0 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                    By Province
+                  </h2>
+                  <span className="px-1.5 py-0.25 rounded text-[11px] font-mono tabular-nums font-semibold bg-red-100 text-red-700">
                     {offlineSites.length}
                   </span>
-                </h2>
-                <span className="text-[11px] text-gray-400">Most offline first</span>
+                </div>
+                <span className="text-[11px] text-slate-400">Most offline</span>
               </div>
               <div
                 ref={byProvinceScrollRef}
-                className="h-[72px] overflow-y-auto list-scroll divide-y divide-gray-100"
+                className="h-[72px] overflow-y-auto list-scroll divide-y divide-slate-100"
               >
                 {offlineByProvince.length === 0 ? (
-                  <div className="p-6 text-center text-sm text-green-600">
-                    {loading || refreshing ? "Loading..." : "All sites online!"}
+                  <div className="p-6 text-center text-xs text-emerald-700">
+                    {loading || refreshing ? "Loading..." : "All sites online"}
                   </div>
                 ) : (
                   offlineByProvince.map(({ label, count }) => (
                     <div
                       key={label}
-                      className="h-9 flex items-center gap-2 px-3.5"
+                      className="h-9 flex items-center gap-2.5 px-3.5"
                     >
                       <span
-                        className={`inline-flex items-center min-w-0 truncate px-2 py-0.5 rounded text-[11px] font-semibold ${provinceBadgeClass(label === "Unknown" ? undefined : label)}`}
+                        className={`inline-flex items-center min-w-0 truncate px-2 py-0.5 rounded text-[11px] font-medium ${provinceBadgeClass(label === "Unknown" ? undefined : label)}`}
                       >
                         {label}
                       </span>
-                      <div className="flex-1 min-w-0 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                      <div className="flex-1 min-w-0 h-1.5 bg-slate-100 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-red-400 rounded-full"
+                          className="h-full bg-red-500 rounded-full"
                           style={{
                             width: `${Math.max(6, (count / offlineByProvince[0].count) * 100)}%`,
                           }}
                         />
                       </div>
-                      <span className="w-5 text-right text-[13px] font-bold text-red-500">
+                      <span className="w-6 text-right text-xs font-mono tabular-nums font-semibold text-red-600">
                         {count}
                       </span>
                     </div>
@@ -1110,41 +1146,43 @@ export default function DashboardView({
 
             {/* By project */}
             <div className="flex flex-col min-h-0">
-              <div className="px-3.5 py-2.5 border-b border-gray-100 shrink-0 flex items-center justify-between gap-2">
-                <h2 className="text-[13px] font-semibold text-gray-900">
-                  By project
-                  <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-red-100 text-red-600 text-xs font-semibold">
+              <div className="px-3.5 py-2 bg-slate-50/80 border-b border-slate-200 shrink-0 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                    By Project
+                  </h2>
+                  <span className="px-1.5 py-0.25 rounded text-[11px] font-mono tabular-nums font-semibold bg-red-100 text-red-700">
                     {offlineSites.length}
                   </span>
-                </h2>
-                <span className="text-[11px] text-gray-400">Most offline first</span>
+                </div>
+                <span className="text-[11px] text-slate-400">Most offline</span>
               </div>
               <div
                 ref={byProjectScrollRef}
-                className="h-[72px] overflow-y-auto list-scroll divide-y divide-gray-100"
+                className="h-[72px] overflow-y-auto list-scroll divide-y divide-slate-100"
               >
                 {offlineByProject.length === 0 ? (
-                  <div className="p-6 text-center text-sm text-green-600">
-                    {loading || refreshing ? "Loading..." : "All sites online!"}
+                  <div className="p-6 text-center text-xs text-emerald-700">
+                    {loading || refreshing ? "Loading..." : "All sites online"}
                   </div>
                 ) : (
                   offlineByProject.map(({ label, count }) => (
                     <div
                       key={label}
-                      className="h-9 flex items-center gap-2 px-3.5"
+                      className="h-9 flex items-center gap-2.5 px-3.5"
                     >
-                      <span className="text-[13px] font-medium text-gray-800 min-w-0 shrink truncate">
+                      <span className="text-xs font-medium text-slate-800 min-w-0 shrink truncate">
                         {label}
                       </span>
-                      <div className="flex-1 min-w-0 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                      <div className="flex-1 min-w-0 h-1.5 bg-slate-100 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-red-400 rounded-full"
+                          className="h-full bg-red-500 rounded-full"
                           style={{
                             width: `${Math.max(6, (count / offlineByProject[0].count) * 100)}%`,
                           }}
                         />
                       </div>
-                      <span className="w-5 text-right text-[13px] font-bold text-red-500">
+                      <span className="w-6 text-right text-xs font-mono tabular-nums font-semibold text-red-600">
                         {count}
                       </span>
                     </div>
@@ -1155,144 +1193,147 @@ export default function DashboardView({
           </div>
 
           {/* Offline sites */}
-          <div className="flex-1 min-h-0 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col overflow-hidden">
-              <div className="px-3.5 py-2.5 border-b border-gray-200 shrink-0 flex items-center justify-between gap-2">
-                <h2 className="text-[13px] font-semibold text-gray-900">
-                  Offline sites
-                  <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-red-100 text-red-600 text-xs font-semibold">
-                    {sortedOfflineSites.length}
-                  </span>
+          <div className="flex-1 min-h-0 bg-white rounded-lg border border-slate-200 flex flex-col overflow-hidden">
+            <div className="px-3.5 py-2 bg-slate-50/80 border-b border-slate-200 shrink-0 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                  Offline Sites
                 </h2>
-                <span className="text-xs text-gray-400">
-                  Longest offline first
+                <span className="px-1.5 py-0.25 rounded text-[11px] font-mono tabular-nums font-semibold bg-red-100 text-red-700">
+                  {sortedOfflineSites.length}
                 </span>
               </div>
-              <div
-                ref={offlineSitesScrollRef}
-                className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-gray-100"
-              >
-                {loading ? (
-                  <div className="p-8 text-center text-sm text-gray-500">
-                    Loading dashboard data...
-                  </div>
-                ) : sortedOfflineSites.length === 0 ? (
-                  <div className="p-12 text-center text-green-600">
-                    {refreshing ? "Syncing..." : "All sites online!"}
-                  </div>
-                ) : (
-                  sortedOfflineSites.map((site) => {
-                    const oldest = getSiteOldestOffline(site);
-                    const sev = outageSeverity(offlineDays(oldest));
-                    return (
-                      <div
-                        key={`${site.credentialId}-${site.groupId}`}
-                          className={`border-l-4 ${sev.border} px-2.5 py-2 hover:bg-gray-50`}
-                      >
-                        <div className="flex items-start gap-2 min-w-0">
-                          <div className="min-w-0 flex-1">
-                            <h3 className="truncate text-xs font-semibold text-gray-900">
-                              {site.name}
-                            </h3>
-                            <span className="mt-1 inline-flex items-center gap-1 min-w-0">
-                              <span
-                                className={`inline-flex items-center max-w-[6.5rem] truncate px-1.5 py-0.5 rounded text-[9px] font-semibold ${provinceBadgeClass(site.province)}`}
-                              >
-                                {site.province || "Unknown"}
-                              </span>
-                              <span
-                                className={`inline-flex items-center shrink-0 px-1.5 py-0.5 rounded text-[9px] font-semibold ${
-                                  site.onlineCount > 0
-                                    ? "bg-amber-100 text-amber-700"
-                                    : "bg-red-100 text-red-700"
-                                }`}
-                              >
-                                {site.onlineCount > 0
-                                  ? "Partially offline"
-                                  : "All offline"}
-                              </span>
+              <span className="text-[11px] text-slate-400">
+                Longest offline
+              </span>
+            </div>
+            <div
+              ref={offlineSitesScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-slate-100"
+            >
+              {loading ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Loading dashboard data...
+                </div>
+              ) : sortedOfflineSites.length === 0 ? (
+                <div className="p-12 text-center text-xs text-emerald-700">
+                  {refreshing ? "Syncing..." : "All sites online"}
+                </div>
+              ) : (
+                sortedOfflineSites.map((site) => {
+                  const oldest = getSiteOldestOffline(site);
+                  const sev = outageSeverity(offlineDays(oldest));
+                  return (
+                    <div
+                      key={`${site.credentialId}-${site.groupId}`}
+                      className={`border-l-2 ${sev.border} px-3 py-2 hover:bg-slate-50/80`}
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <div className="min-w-0 flex-1">
+                          <h3 className="truncate text-xs font-semibold text-slate-900">
+                            {site.name}
+                          </h3>
+                          <div className="mt-1 flex items-center gap-1.5 min-w-0 text-[10.5px]">
+                            <span className="max-w-[7rem] truncate text-slate-500 font-medium">
+                              {site.province || "Unknown"}
+                            </span>
+                            <span className="text-slate-300">·</span>
+                            <span
+                              className={`shrink-0 font-medium ${
+                                site.onlineCount > 0
+                                  ? "text-amber-700"
+                                  : "text-red-600"
+                              }`}
+                            >
+                              {site.onlineCount > 0
+                                ? "Partial offline"
+                                : "All offline"}
                             </span>
                           </div>
-                          <div className="shrink-0 text-right min-w-[5.5rem] whitespace-nowrap">
-                            {oldest > 0 ? (
-                              <>
-                                <p className={`text-xs font-bold ${sev.text}`}>
-                                  {formatOfflineDays(oldest)}
-                                </p>
-                                <p className="text-[10px] text-gray-400 mt-0.5 leading-tight">
-                                  {formatLastSeenShort(oldest)}
-                                </p>
-                              </>
-                            ) : (
-                              <p className="text-xs text-gray-400">Unknown</p>
-                            )}
-                          </div>
+                        </div>
+                        <div className="shrink-0 text-right min-w-[5.5rem] whitespace-nowrap">
+                          {oldest > 0 ? (
+                            <>
+                              <p className={`text-xs font-mono tabular-nums font-semibold ${sev.text}`}>
+                                {formatOfflineDays(oldest)}
+                              </p>
+                              <p className="text-[10px] font-mono text-slate-400 mt-0.5 leading-tight">
+                                {formatLastSeenShort(oldest)}
+                              </p>
+                            </>
+                          ) : (
+                            <p className="text-xs font-mono text-slate-400">Unknown</p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Offline devices */}
+          <div className="flex-1 min-h-0 bg-white rounded-lg border border-slate-200 flex flex-col overflow-hidden">
+            <div className="px-3.5 py-2 bg-slate-50/80 border-b border-slate-200 shrink-0 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                  Offline Devices
+                </h2>
+                <span className="px-1.5 py-0.25 rounded text-[11px] font-mono tabular-nums font-semibold bg-red-100 text-red-700">
+                  {totalOffline}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Longest offline
+              </span>
+            </div>
+            <div
+              ref={offlineDevicesScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-slate-100"
+            >
+              {loading ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Loading dashboard data...
+                </div>
+              ) : (
+                <>
+                  {sortedOfflineDevices.length === 0 && (
+                    <div className="p-12 text-center text-xs text-emerald-700">
+                      {refreshing ? "Syncing..." : "All devices are online"}
+                    </div>
+                  )}
+                  {sortedOfflineDevices.map((device) => {
+                    const sev = outageSeverity(offlineDays(device.lastOnline));
+                    return (
+                      <div
+                        key={`${device.credentialName}-${device.serialNumber}`}
+                        className={`border-l-2 ${sev.border} px-3 py-2 hover:bg-slate-50/80`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <h3 className="min-w-0 flex-1 truncate text-xs font-medium text-slate-900">
+                            {device.aliasName ||
+                              device.name ||
+                              device.productClass}
+                          </h3>
+                          {device.lastOnline > 0 && (
+                            <div className="shrink-0 text-right whitespace-nowrap">
+                              <p className={`text-xs font-mono tabular-nums font-semibold ${sev.text}`}>
+                                {formatOfflineDays(device.lastOnline)}
+                              </p>
+                              <p className="text-[10px] font-mono text-slate-400 mt-0.5 leading-tight">
+                                {formatLastSeenShort(device.lastOnline)}
+                              </p>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
-                  })
-                )}
-              </div>
+                  })}
+                </>
+              )}
             </div>
-
-          {/* Offline devices */}
-            <div className="flex-1 min-h-0 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col overflow-hidden">
-              <div className="px-3.5 py-2.5 border-b border-gray-200 shrink-0 flex items-center justify-between gap-2">
-                <h2 className="text-[13px] font-semibold text-gray-900">
-                  Offline devices
-                  <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-red-100 text-red-600 text-xs font-semibold">
-                    {totalOffline}
-                  </span>
-                </h2>
-                <span className="text-xs text-gray-400">
-                  Longest offline first
-                </span>
-              </div>
-              <div
-                ref={offlineDevicesScrollRef}
-                className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-gray-100"
-              >
-                {loading ? (
-                  <div className="p-8 text-center text-sm text-gray-500">
-                    Loading dashboard data...
-                  </div>
-                ) : (
-                  <>
-                    {sortedOfflineDevices.length === 0 && (
-                      <div className="p-12 text-center text-green-600">
-                        {refreshing ? "Syncing..." : "All devices are online!"}
-                      </div>
-                    )}
-                    {sortedOfflineDevices.map((device) => {
-                      const sev = outageSeverity(offlineDays(device.lastOnline));
-                      return (
-                        <div
-                          key={`${device.credentialName}-${device.serialNumber}`}
-                        className={`border-l-4 ${sev.border} px-2.5 py-2 hover:bg-gray-50`}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-gray-900">
-                              {device.aliasName ||
-                                device.name ||
-                                device.productClass}
-                            </h3>
-                            {device.lastOnline > 0 && (
-                              <div className="shrink-0 text-right whitespace-nowrap">
-                                <p className={`text-xs font-bold ${sev.text}`}>
-                                  {formatOfflineDays(device.lastOnline)}
-                                </p>
-                                <p className="text-[10px] text-gray-400 mt-0.5 leading-tight">
-                                  {formatLastSeenShort(device.lastOnline)}
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </>
-                )}
-              </div>
-            </div>
+          </div>
         </main>
       </div>
     </div>

@@ -331,37 +331,37 @@ export default function DashboardMap({
   const activeSite = activeIdx >= 0 ? sites[activeIdx] : null;
 
   return (
-    <div className="relative h-full w-full bg-gray-100">
+    <div className="relative h-full w-full bg-slate-100">
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
       {sites.length === 0 && (
-        <div className="absolute inset-0 flex items-center justify-center text-sm text-gray-500">
+        <div className="absolute inset-0 flex items-center justify-center text-xs font-medium text-slate-500">
           {emptyText}
         </div>
       )}
 
       {activeSite ? (
-        <div className="absolute top-2 left-2 z-[1000] bg-white/95 border border-gray-200 rounded-lg shadow-sm px-3 py-1.5 flex items-center gap-2 text-xs">
+        <div className="absolute top-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 flex items-center gap-2 text-xs">
           <span
-            className={`w-2.5 h-2.5 rounded-full shrink-0 ${activeSite.offlineCount > 0 ? "bg-red-500" : "bg-green-500"}`}
+            className={`w-2 h-2 rounded-full shrink-0 ${activeSite.offlineCount > 0 ? "bg-red-600" : "bg-emerald-600"}`}
           />
-          <span className="font-semibold text-gray-900 truncate max-w-[16rem]">
+          <span className="font-semibold text-slate-900 truncate max-w-[16rem]">
             {activeSite.name}
           </span>
-          <span className="text-gray-400 shrink-0">
-            {activeIdx + 1} / {sites.length}
+          <span className="text-slate-400 font-mono tabular-nums shrink-0">
+            {activeIdx + 1}/{sites.length}
           </span>
         </div>
       ) : (
         sites.length > 0 && (
-          <div className="absolute top-2 left-2 z-[1000] bg-white/95 border border-gray-200 rounded-lg shadow-sm px-3 py-1.5 text-xs text-gray-600">
-            {sites.length} sites · overview
+          <div className="absolute top-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 text-xs font-medium text-slate-700">
+            Overview · {sites.length} sites
           </div>
         )
       )}
 
       {sites.length > 0 && (
-        <div className="absolute bottom-2 right-2 z-[1000] bg-white/90 border border-gray-200 rounded px-2 py-0.5 text-[10px] text-gray-500">
+        <div className="absolute bottom-2.5 right-2.5 z-[1000] bg-white/95 border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums text-slate-600">
           Next site in {secondsLeft}s
         </div>
       )}

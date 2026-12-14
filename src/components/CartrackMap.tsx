@@ -50,6 +50,7 @@ export default function CartrackMap({
   onSelectVehicle?: (vehicleKey: string) => void;
   active?: boolean;
 }) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
   const layerRef = useRef<LayerGroup | null>(null);
@@ -60,6 +61,8 @@ export default function CartrackMap({
   const [ready, setReady] = useState(false);
   const [autoTour, setAutoTour] = useState(true);
   const [tourStep, setTourStep] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [useCssFullscreen, setUseCssFullscreen] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(
     Math.ceil(TOUR_INTERVAL_MS / 1000)
   );
@@ -367,27 +370,104 @@ export default function CartrackMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, active, selectedKey]);
 
+  // Sync fullscreen state with native browser Fullscreen API + Escape key fallback
+  useEffect(() => {
+    function onFullscreenChange() {
+      const activeEl = document.fullscreenElement;
+      const inNativeFs =
+        Boolean(activeEl) && activeEl === wrapperRef.current;
+      if (!inNativeFs) {
+        setIsFullscreen(false);
+        setUseCssFullscreen(false);
+      } else {
+        setIsFullscreen(true);
+        setUseCssFullscreen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && useCssFullscreen) {
+        setUseCssFullscreen(false);
+        setIsFullscreen(false);
+      }
+    }
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [useCssFullscreen]);
+
+  // Recalculate Leaflet viewport dimensions cleanly whenever fullscreen toggles
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const raf = window.requestAnimationFrame(() => {
+      map.invalidateSize({ animate: false });
+    });
+    const timer = window.setTimeout(() => {
+      map.invalidateSize({ animate: false });
+    }, 150);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [ready, isFullscreen]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const el = wrapperRef.current;
+    if (!el) return;
+    if (isFullscreen) {
+      if (document.fullscreenElement === el && document.exitFullscreen) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      setUseCssFullscreen(false);
+      setIsFullscreen(false);
+      return;
+    }
+
+    if (typeof el.requestFullscreen === "function") {
+      try {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+        setUseCssFullscreen(false);
+        return;
+      } catch {
+        // Fall through to viewport-fixed fullscreen overlay
+      }
+    }
+    setUseCssFullscreen(true);
+    setIsFullscreen(true);
+  }, [isFullscreen]);
+
   return (
-    <div className="relative w-full h-full min-h-[360px]">
+    <div
+      ref={wrapperRef}
+      className={
+        useCssFullscreen
+          ? "fixed inset-0 z-[1200] w-screen h-screen bg-slate-100"
+          : "relative w-full h-full min-h-[360px]"
+      }
+    >
       <div ref={containerRef} className="w-full h-full z-0" />
 
       {/* Live legend & controls overlay */}
-      <div className="absolute top-3 right-3 z-[400] flex items-center gap-2">
-        <div className="bg-white/95 backdrop-blur border border-gray-200 rounded-md shadow-sm px-2.5 py-1 text-[11px] text-gray-700 flex items-center gap-2.5">
+      <div className="absolute top-3 right-3 z-[400] flex flex-wrap items-center justify-end gap-1.5">
+        <div className="bg-white/95 backdrop-blur border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-700 flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-green-600 inline-block" />
+            <span className="w-2 h-2 rounded-full bg-emerald-600 inline-block" />
             Moving
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block" />
+            <span className="w-2 h-2 rounded-full bg-blue-600 inline-block" />
             Parked
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block" />
-            Nearly overdue
+            <span className="w-2 h-2 rounded-full bg-amber-500 inline-block" />
+            Due soon
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-red-600 inline-block" />
+            <span className="w-2 h-2 rounded-full bg-red-600 inline-block" />
             Overdue
           </span>
         </div>
@@ -403,10 +483,10 @@ export default function CartrackMap({
                   }
                   setAutoTour((a) => !a);
                 }}
-                className={`px-2.5 py-1 text-xs font-medium border rounded-md shadow-sm ${
+                className={`px-2.5 py-1 text-xs font-medium border rounded-md ${
                   autoTour
-                    ? "text-emerald-800 bg-emerald-50/95 border-emerald-400 hover:bg-emerald-100"
-                    : "text-gray-700 bg-white/95 border-gray-300 hover:bg-gray-50"
+                    ? "text-emerald-800 bg-emerald-50/95 border-emerald-300 hover:bg-emerald-100"
+                    : "text-slate-700 bg-white/95 border-slate-200 hover:bg-slate-50"
                 }`}
               >
                 {autoTour ? "Tour: On" : "Resume Tour"}
@@ -415,53 +495,96 @@ export default function CartrackMap({
             <button
               type="button"
               onClick={handleFitAllClick}
-              className="px-2.5 py-1 text-xs font-medium text-gray-700 bg-white/95 border border-gray-300 rounded-md shadow-sm hover:bg-gray-50"
+              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white/95 border border-slate-200 rounded-md hover:bg-slate-50"
             >
               Fit all ({mappable.length})
             </button>
           </>
         )}
+        <button
+          type="button"
+          onClick={() => void toggleFullscreen()}
+          title={isFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen map view"}
+          aria-label={isFullscreen ? "Exit fullscreen map" : "Fullscreen map"}
+          className="px-2.5 py-1 text-xs font-medium text-slate-800 bg-white/95 border border-slate-200 rounded-md hover:bg-slate-50 inline-flex items-center gap-1.5"
+        >
+          {isFullscreen ? (
+            <>
+              <svg
+                className="w-3.5 h-3.5"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M9 9L4 4m0 0v4m0-4h4m7 5l5-5m0 0v4m0-4h-4M9 15l-5 5m0 0v-4m0 4h4m7-5l5 5m0 0v-4m0 4h-4"
+                />
+              </svg>
+              Exit fullscreen
+            </>
+          ) : (
+            <>
+              <svg
+                className="w-3.5 h-3.5"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5v-4m0 4h-4m4 0l-5-5"
+                />
+              </svg>
+              Fullscreen
+            </>
+          )}
+        </button>
       </div>
 
       {/* Auto-tour status & 15s countdown overlays */}
       {mappable.length > 0 && (
-        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur border border-gray-200 rounded-lg shadow-sm px-3 py-1.5 flex items-center gap-2 text-xs">
+        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 flex items-center gap-2 text-xs">
           {autoTour && activeTourVehicle ? (
             <>
-              <span className="w-2.5 h-2.5 rounded-full bg-green-600 animate-pulse shrink-0" />
-              <span className="font-semibold text-gray-900 truncate max-w-[14rem]">
+              <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse shrink-0" />
+              <span className="font-semibold text-slate-900 truncate max-w-[14rem]">
                 {activeTourVehicle.displayName}
                 {activeTourVehicle.speedKmh != null &&
                 activeTourVehicle.speedKmh > 0
-                  ? ` (${Math.round(activeTourVehicle.speedKmh)} km/h)`
+                  ? ` · ${Math.round(activeTourVehicle.speedKmh)} km/h`
                   : ""}
               </span>
-              <span className="text-gray-500 shrink-0">
-                Moving {activeTourStep + 1} / {moving.length}
+              <span className="text-slate-500 font-mono tabular-nums shrink-0">
+                {activeTourStep + 1}/{moving.length}
               </span>
             </>
           ) : autoTour && isFitAllPhase ? (
             <>
-              <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
-              <span className="font-semibold text-gray-900">
+              <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
+              <span className="font-medium text-slate-800">
                 {moving.length > 0
-                  ? `Fit all view · ${mappable.length} vehicles`
-                  : `Fit all view · no moving vehicles (${mappable.length})`}
+                  ? `Overview · ${mappable.length} vehicles`
+                  : `Overview · ${mappable.length} parked`}
               </span>
             </>
           ) : (
             <>
-              <span className="w-2.5 h-2.5 rounded-full bg-gray-400 shrink-0" />
-              <span className="text-gray-700">Manual view</span>
+              <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" />
+              <span className="text-slate-600">Manual view</span>
             </>
           )}
         </div>
       )}
 
       {autoTour && moving.length > 0 && (
-        <div className="absolute bottom-7 right-3 z-[400] bg-white/95 border border-gray-200 rounded px-2.5 py-1 text-[11px] font-medium text-gray-700 shadow-sm">
+        <div className="absolute bottom-7 right-3 z-[400] bg-white/95 border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums font-medium text-slate-700">
           {activeTourStep === moving.length - 1
-            ? `Fit all in ${secondsLeft}s`
+            ? `Overview in ${secondsLeft}s`
             : activeTourStep === moving.length
               ? `Next moving in ${secondsLeft}s`
               : `Next vehicle in ${secondsLeft}s`}

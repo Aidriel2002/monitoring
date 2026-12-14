@@ -425,169 +425,176 @@ export default function CartrackView({
   ).length;
 
   return (
-    <div className="min-h-screen w-full bg-gray-100 flex flex-col p-4 gap-4 lg:h-screen lg:overflow-hidden">
-      <div className="w-full flex-1 min-h-0 flex flex-col gap-4">
-        {/* Header + Tab navigation */}
-        <header className="shrink-0 flex flex-wrap justify-between items-center gap-3">
-          <div className="flex flex-wrap items-center gap-4">
+    <div className="min-h-screen w-full bg-[#F4F5F7] text-slate-900 flex flex-col lg:h-screen lg:overflow-hidden">
+      {/* Top Command Bar */}
+      <header className="shrink-0 bg-white border-b border-slate-200 px-4 lg:px-5 py-2.5 flex flex-wrap justify-between items-center gap-3">
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-2 h-6 rounded-sm bg-slate-900 shrink-0" />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-2xl font-bold text-gray-900">
-                  Cartrack Fleet Tracking
+                <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
+                  Fleet Telemetry &amp; Maintenance
                 </h1>
                 {isBranch && accessMeta?.branchName && (
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200">
                     Branch: {accessMeta.branchName}
                   </span>
                 )}
               </div>
-              <p className="text-sm text-gray-500 mt-1">
-                {currentDate}, {currentTime}
+              <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                {currentDate} · {currentTime}
               </p>
             </div>
-            <nav
-              aria-label="Primary dashboard tabs"
-              className="inline-flex rounded-lg bg-white border border-gray-200 p-1 shadow-sm"
-            >
-              {!isBranch && (
-                <button
-                  type="button"
-                  onClick={() => router.push("/dashboard")}
-                  className="px-3.5 py-1.5 text-sm font-medium rounded-md text-gray-600 hover:bg-gray-100"
-                >
-                  Monitoring
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => router.push("/cartrack")}
-                className="px-3.5 py-1.5 text-sm font-semibold rounded-md bg-blue-600 text-white inline-flex items-center gap-1.5"
-              >
-                Cartrack
-                {allNearLimitCount > 0 && (
-                  <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-red-600 text-white">
-                    {allNearLimitCount}
-                  </span>
-                )}
-              </button>
-            </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs text-gray-500">
-              Live API in {countdown}s
-            </span>
+          <nav
+            aria-label="Primary dashboard tabs"
+            className="inline-flex rounded-md bg-slate-100 border border-slate-200 p-0.5"
+          >
+            {!isBranch && (
+              <button
+                type="button"
+                onClick={() => router.push("/dashboard")}
+                className="px-3 py-1 text-xs font-medium rounded text-slate-600 hover:text-slate-900 transition-colors"
+              >
+                Network Monitoring
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void fetchLive(true)}
-              disabled={refreshing}
-              className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 disabled:opacity-50"
+              onClick={() => router.push("/cartrack")}
+              className="px-3 py-1 text-xs font-semibold rounded bg-white text-slate-900 border border-slate-200/80 shadow-2xs inline-flex items-center gap-1.5"
             >
-              {refreshing ? "Refreshing..." : "Refresh now"}
+              Cartrack Fleet
+              {allNearLimitCount > 0 && (
+                <span className="inline-flex items-center justify-center px-1.5 py-0.25 text-[10px] font-mono tabular-nums font-semibold rounded bg-red-600 text-white">
+                  {allNearLimitCount}
+                </span>
+              )}
             </button>
-            {!isBranch && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setAccessModalOpen(true)}
-                  className="px-4 py-2 text-sm font-medium text-emerald-700 bg-white border border-emerald-600 rounded-md shadow-sm hover:bg-emerald-50"
-                >
-                  Add Access
-                </button>
-                <button
-                  type="button"
-                  onClick={() => router.push("/sites")}
-                  className="px-4 py-2 text-sm font-medium text-blue-600 bg-white border border-blue-500 rounded-md shadow-sm hover:bg-blue-50"
-                >
-                  All sites
-                </button>
-              </>
-            )}
-            <div className="relative" ref={profileRef}>
+          </nav>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 px-2 py-1 bg-slate-50 border border-slate-200 rounded">
+            Sync in {countdown}s
+          </span>
+          <button
+            type="button"
+            onClick={() => void fetchLive(true)}
+            disabled={refreshing}
+            className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+          >
+            {refreshing ? "Refreshing..." : "Refresh"}
+          </button>
+          {!isBranch && (
+            <>
               <button
                 type="button"
-                onClick={() => setProfileOpen((o) => !o)}
-                aria-label="Profile menu"
-                className="w-10 h-10 rounded-full bg-transparent text-blue-600 border border-blue-600 flex items-center justify-center hover:bg-blue-50"
+                onClick={() => setAccessModalOpen(true)}
+                className="h-8 px-3 text-xs font-medium text-white bg-slate-900 border border-slate-900 rounded-md hover:bg-slate-800"
               >
-                <svg
-                  className="w-5 h-5"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
-                  />
-                </svg>
+                Add Access
               </button>
-              {profileOpen && (
-                <div className="absolute right-0 top-full mt-2 w-56 bg-white border border-gray-200 rounded-md shadow-lg z-20 p-1 space-y-1">
-                  {accessMeta?.email && (
-                    <div className="px-3 py-2 border-b border-gray-100">
-                      <p className="text-xs font-semibold text-gray-900 truncate">
-                        {isBranch
-                          ? accessMeta.branchName || "Branch User"
-                          : "Administrator"}
-                      </p>
-                      <p className="text-[11px] text-gray-500 truncate">
-                        {accessMeta.email}
-                      </p>
-                    </div>
-                  )}
-                  {!isBranch && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          router.push("/settings?tab=cartrack");
-                        }}
-                        className="w-full text-left px-4 py-2 text-sm text-blue-600 bg-transparent rounded hover:bg-blue-50"
-                      >
-                        Cartrack Settings
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          router.push("/settings");
-                        }}
-                        className="w-full text-left px-4 py-2 text-sm text-gray-700 bg-transparent rounded hover:bg-gray-50"
-                      >
-                        All Settings
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      void handleLogout();
-                    }}
-                    className="w-full text-left px-4 py-2 text-sm text-red-600 bg-transparent rounded hover:bg-red-50"
-                  >
-                    Logout
-                  </button>
-                </div>
-              )}
-            </div>
+              <button
+                type="button"
+                onClick={() => router.push("/sites")}
+                className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
+              >
+                All Sites
+              </button>
+            </>
+          )}
+          <div className="relative" ref={profileRef}>
+            <button
+              type="button"
+              onClick={() => setProfileOpen((o) => !o)}
+              aria-label="Account menu"
+              className="h-8 px-2.5 rounded-md bg-white text-slate-700 border border-slate-300 flex items-center gap-1.5 hover:bg-slate-50 text-xs font-medium"
+            >
+              <svg
+                className="w-3.5 h-3.5 text-slate-500"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={2}
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
+                />
+              </svg>
+              <span className="hidden sm:inline">
+                {isBranch ? accessMeta?.branchName || "Branch" : "Admin"}
+              </span>
+            </button>
+            {profileOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-56 bg-white border border-slate-200 rounded-md shadow-lg z-20 p-1 space-y-0.5">
+                {accessMeta?.email && (
+                  <div className="px-3 py-2 border-b border-slate-100">
+                    <p className="text-xs font-semibold text-slate-900 truncate">
+                      {isBranch
+                        ? accessMeta.branchName || "Branch User"
+                        : "Administrator"}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">
+                      {accessMeta.email}
+                    </p>
+                  </div>
+                )}
+                {!isBranch && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        router.push("/settings?tab=cartrack");
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-xs font-medium text-slate-700 rounded hover:bg-slate-100"
+                    >
+                      Cartrack Settings
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        router.push("/settings");
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-xs font-medium text-slate-700 rounded hover:bg-slate-100"
+                    >
+                      All Settings
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    void handleLogout();
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-xs font-medium text-red-600 rounded hover:bg-red-50"
+                >
+                  Logout
+                </button>
+              </div>
+            )}
           </div>
-        </header>
+        </div>
+      </header>
 
+      <div className="w-full flex-1 min-h-0 flex flex-col px-4 py-3 gap-3">
         {/* Configuration / API Banners */}
         {!loading && !configured && (
-          <div className="shrink-0 bg-blue-50 border border-blue-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="shrink-0 bg-white border border-slate-300 border-l-4 border-l-slate-900 rounded-md px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-sm font-semibold text-blue-900">
+              <p className="text-xs font-semibold text-slate-900">
                 {isBranch
                   ? "No vehicles assigned to this branch yet"
                   : "Cartrack API credentials are not configured yet"}
               </p>
-              <p className="text-xs text-blue-700 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 {isBranch
                   ? "Ask your administrator to configure Cartrack and assign vehicle groups to this account."
                   : "Enter your Cartrack API username and password in Settings to enable real-time GPS vehicle locations and odometer tracking."}
@@ -597,7 +604,7 @@ export default function CartrackView({
               <button
                 type="button"
                 onClick={() => router.push("/settings?tab=cartrack")}
-                className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700"
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800"
               >
                 Configure Cartrack
               </button>
@@ -606,13 +613,13 @@ export default function CartrackView({
         )}
 
         {apiError && (
-          <div className="shrink-0 bg-red-50 border border-red-200 rounded-lg px-4 py-3 flex items-center justify-between gap-3">
-            <p className="text-sm text-red-800 font-medium">{apiError}</p>
+          <div className="shrink-0 bg-red-50/80 border border-red-200 rounded-md px-4 py-2.5 flex items-center justify-between gap-3">
+            <p className="text-xs text-red-800 font-medium">{apiError}</p>
             {!isBranch && (
               <button
                 type="button"
                 onClick={() => router.push("/settings?tab=cartrack")}
-                className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-300 rounded hover:bg-red-50 shrink-0"
+                className="px-2.5 py-1 text-xs font-medium text-red-700 bg-white border border-red-300 rounded hover:bg-red-50 shrink-0"
               >
                 Check Credentials
               </button>
@@ -620,67 +627,84 @@ export default function CartrackView({
           </div>
         )}
 
-        {/* Fleet KPI Summary Card */}
-        <div className="shrink-0 bg-white rounded-xl border border-gray-200 shadow-sm px-5 py-4 flex flex-wrap items-center justify-between gap-6">
-          <div className="flex flex-wrap gap-x-8 gap-y-3">
-            <div>
-              <p className="text-3xl font-bold leading-none text-blue-600">
-                {scopedVehicles.length}
-              </p>
-              <p className="text-xs text-gray-500 mt-1.5">Total vehicles</p>
-            </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-emerald-600">
+        {/* Metric Strip */}
+        <section
+          aria-label="Fleet telemetry summary"
+          className="shrink-0 bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-slate-200"
+        >
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Fleet Vehicles
+            </p>
+            <p className="text-xl font-semibold tabular-nums text-slate-900 mt-1">
+              {scopedVehicles.length}
+            </p>
+          </div>
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Active / Moving
+            </p>
+            <div className="flex items-baseline gap-2 mt-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+              <p className="text-xl font-semibold tabular-nums text-slate-900">
                 {movingCount}
               </p>
-              <p className="text-xs text-gray-500 mt-1.5">Active / Moving</p>
-            </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-gray-900">
-                {displayedTotalKm.toLocaleString()} km
-              </p>
-              <p className="text-xs text-gray-500 mt-1.5">
-                Total kilometers run
-              </p>
-            </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-orange-500">
-                {displayedAlmostCount}
-              </p>
-              <p className="text-xs text-gray-500 mt-1.5">
-                Almost / Nearly overdue
-              </p>
-            </div>
-            <div>
-              <p className="text-3xl font-bold leading-none text-red-600">
-                {displayedOverdueCount}
-              </p>
-              <p className="text-xs text-gray-500 mt-1.5">
-                Overdue alerts
-              </p>
-            </div>
-          </div>
-
-          <div className="text-xs text-gray-500 flex flex-wrap gap-2">
-            {isBranch && accessMeta?.allowedGroupNames && accessMeta.allowedGroupNames.length > 0 && (
-              <span className="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-medium">
-                Groups: {accessMeta.allowedGroupNames.join(", ")}
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                / {scopedVehicles.length}
               </span>
-            )}
-            <span className="px-2.5 py-1 rounded bg-gray-100 text-gray-700">
-              {vehicleTypes.length} vehicle type(s)
-            </span>
-            <span className="px-2.5 py-1 rounded bg-gray-100 text-gray-700">
-              {maintenanceRules.filter((r) => r.enabled).length} maintenance
-              rules active
-            </span>
+            </div>
           </div>
-        </div>
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Cumulative Distance
+            </p>
+            <p className="text-xl font-semibold tabular-nums text-slate-900 mt-1">
+              {displayedTotalKm.toLocaleString()}
+              <span className="text-xs font-normal text-slate-500 ml-1">km</span>
+            </p>
+          </div>
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Due Soon
+            </p>
+            <p
+              className={`text-xl font-semibold tabular-nums mt-1 ${
+                displayedAlmostCount > 0 ? "text-amber-600" : "text-slate-900"
+              }`}
+            >
+              {displayedAlmostCount}
+            </p>
+          </div>
+          <div className="px-4 py-2.5">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Overdue Alerts
+            </p>
+            <p
+              className={`text-xl font-semibold tabular-nums mt-1 ${
+                displayedOverdueCount > 0 ? "text-red-600" : "text-slate-900"
+              }`}
+            >
+              {displayedOverdueCount}
+            </p>
+          </div>
+          <div className="px-4 py-2.5 flex flex-col justify-center bg-slate-50/60">
+            <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">
+              Policy Scope
+            </p>
+            <p className="text-xs font-medium text-slate-700 mt-1 truncate">
+              {isBranch &&
+              accessMeta?.allowedGroupNames &&
+              accessMeta.allowedGroupNames.length > 0
+                ? accessMeta.allowedGroupNames.join(", ")
+                : `${vehicleTypes.length} types · ${maintenanceRules.filter((r) => r.enabled).length} rules`}
+            </p>
+          </div>
+        </section>
 
-        {/* Main Content: Live Map + Maintenance & Vehicle Lists */}
-        <main className="flex-1 min-h-0 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+        {/* Main Workspace: Live Map + Maintenance & Fleet Console */}
+        <main className="flex-1 min-h-0 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           {/* Left: Real-time Exact Vehicle Location Map */}
-          <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden min-h-[360px]">
+          <div className="bg-white rounded-lg border border-slate-200 overflow-hidden min-h-[360px]">
             <CartrackMap
               vehicles={scopedVehicles}
               selectedKey={selectedKey}
@@ -689,31 +713,38 @@ export default function CartrackView({
             />
           </div>
 
-          {/* Right column: Near-5000km & Maintenance Alerts + All Vehicles */}
-          <div className="min-h-0 flex flex-col gap-4">
-            {/* Panel 1: Vehicles Almost Reached 5,000 km & Other Maintenance */}
-            <div className="bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col overflow-hidden max-h-[44%] min-h-[190px]">
-              <div className="px-4 py-2.5 border-b border-gray-200 shrink-0 flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-gray-900">
-                  Needs Maintenance
-                  <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 text-xs font-semibold">
+          {/* Right column: Maintenance Queue + Fleet Directory */}
+          <div className="min-h-0 flex flex-col gap-3">
+            {/* Panel 1: Maintenance Attention Queue */}
+            <div className="bg-white rounded-lg border border-slate-200 flex flex-col overflow-hidden max-h-[42%] min-h-[180px]">
+              <div className="px-3.5 py-2 bg-slate-50/80 border-b border-slate-200 shrink-0 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                    Needs Maintenance
+                  </h2>
+                  <span
+                    className={`px-1.5 py-0.25 rounded text-[11px] font-mono tabular-nums font-semibold ${
+                      nearLimitVehicles.length > 0
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-slate-200 text-slate-700"
+                    }`}
+                  >
                     {nearLimitVehicles.length}
                   </span>
-                </h2>
-                <span className="text-[11px] text-gray-400">
-                  4,990+ km &amp; 5,000+ km intervals
+                </div>
+                <span className="text-[11px] font-mono text-slate-500">
+                  4,990+ km thresholds
                 </span>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-gray-100">
+              <div className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-slate-100">
                 {loading ? (
-                  <div className="p-5 text-center text-sm text-gray-500">
+                  <div className="p-5 text-center text-xs text-slate-500">
                     Loading Cartrack telemetry...
                   </div>
                 ) : nearLimitVehicles.length === 0 ? (
-                  <div className="p-5 text-center text-sm text-emerald-700">
-                    No vehicles have reached their alert threshold (4,990 km)
-                    or maintenance interval yet.
+                  <div className="p-5 text-center text-xs text-slate-500">
+                    All vehicles are within normal maintenance intervals.
                   </div>
                 ) : (
                   nearLimitVehicles.map((v) => {
@@ -723,55 +754,52 @@ export default function CartrackView({
                     return (
                       <div
                         key={v.vehicleKey}
-                        className={`p-3 border-l-4 ${
+                        className={`px-3.5 py-2.5 border-l-2 ${
                           v.highestSeverity === "overdue"
-                            ? "border-red-500 bg-red-50/40"
-                            : "border-orange-500 bg-orange-50/40"
+                            ? "border-l-red-600 bg-red-50/20"
+                            : "border-l-amber-500 bg-amber-50/20"
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-sm font-bold text-gray-900">
-                                {v.displayName}
-                              </span>
-                              <span className="text-xs font-mono text-gray-500">
-                                {v.registration}
-                              </span>
-                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-white border border-gray-200 text-gray-700">
-                                {v.vehicleTypeName}
-                              </span>
-                            </div>
-                            <p className="text-xs text-gray-600 mt-0.5">
-                              Total Run:{" "}
-                              <strong>{v.totalKmRun.toLocaleString()} km</strong>{" "}
-                              (Alert at {v.primaryAlertKm.toLocaleString()} km)
-                            </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-baseline gap-2 flex-wrap">
+                            <span className="text-xs font-semibold text-slate-900 truncate">
+                              {v.displayName}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500">
+                              {v.registration}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              {v.vehicleTypeName}
+                            </span>
                           </div>
-
-                          <button
-                            type="button"
-                            onClick={() => setSelectedKey(v.vehicleKey)}
-                            className="px-2.5 py-1 text-xs font-medium text-blue-600 bg-white border border-blue-500 rounded hover:bg-blue-50 shrink-0"
-                          >
-                            Locate
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[11px] font-mono tabular-nums font-medium text-slate-700">
+                              {v.totalKmRun.toLocaleString()} km
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedKey(v.vehicleKey)}
+                              className="px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
+                            >
+                              Locate
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="mt-2 space-y-1.5">
+                        <div className="mt-1.5 space-y-1">
                           {activeAlerts.map((alert) => {
                             const busy =
                               markingKey === `${v.vehicleKey}:${alert.ruleId}`;
                             return (
                               <div
                                 key={alert.ruleId}
-                                className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white border border-gray-200 rounded px-2.5 py-1.5"
+                                className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200 rounded px-2.5 py-1"
                               >
                                 <span
                                   className={
                                     alert.severity === "overdue"
-                                      ? "font-semibold text-red-700"
-                                      : "font-semibold text-orange-700"
+                                      ? "font-medium text-red-700"
+                                      : "font-medium text-amber-700"
                                   }
                                 >
                                   {alert.message}
@@ -787,7 +815,7 @@ export default function CartrackView({
                                         alert.ruleName
                                       )
                                     }
-                                    className="px-2 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-500 rounded hover:bg-emerald-50 disabled:opacity-50"
+                                    className="px-2 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-300 bg-emerald-50/50 rounded hover:bg-emerald-100 disabled:opacity-50"
                                   >
                                     {busy ? "Saving..." : "Already Done"}
                                   </button>
@@ -804,18 +832,22 @@ export default function CartrackView({
             </div>
 
             {/* Panel 2: Full Vehicle List & Total Kilometers Run */}
-            <div className="flex-1 min-h-0 bg-white rounded-xl border border-gray-200 shadow-sm flex flex-col overflow-hidden">
-              <div className="px-4 py-2.5 border-b border-gray-200 shrink-0 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-gray-900">
-                  Fleet Vehicles &amp; Total Kilometers Run (
-                  {filteredVehicles.length})
-                </h2>
+            <div className="flex-1 min-h-0 bg-white rounded-lg border border-slate-200 flex flex-col overflow-hidden">
+              <div className="px-3.5 py-2 bg-slate-50/80 border-b border-slate-200 shrink-0 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                    Fleet Vehicles
+                  </h2>
+                  <span className="px-1.5 py-0.25 rounded text-[11px] font-mono tabular-nums font-semibold bg-slate-200 text-slate-700">
+                    {filteredVehicles.length}
+                  </span>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {groups.length > 0 && (
                     <select
                       value={selectedGroupId}
                       onChange={(e) => setSelectedGroupId(e.target.value)}
-                      className="px-2.5 py-1 text-xs border border-gray-300 rounded-md bg-white text-gray-700 focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                      className="h-7 px-2 text-xs border border-slate-300 rounded bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-500"
                       aria-label="Filter by vehicle group"
                     >
                       <option value="all">All Vehicles ({vehicles.length})</option>
@@ -830,19 +862,19 @@ export default function CartrackView({
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Search vehicle or type..."
-                    className="px-2.5 py-1 text-xs border border-gray-300 rounded-md w-44 focus:outline-none focus:ring-blue-500 focus:border-blue-500"
+                    placeholder="Filter plate or name..."
+                    className="h-7 px-2.5 text-xs border border-slate-300 rounded w-44 bg-white focus:outline-none focus:ring-1 focus:ring-slate-500"
                   />
                 </div>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-gray-100">
+              <div className="flex-1 min-h-0 overflow-y-auto list-scroll divide-y divide-slate-100">
                 {loading ? (
-                  <div className="p-6 text-center text-sm text-gray-500">
+                  <div className="p-6 text-center text-xs text-slate-500">
                     Loading vehicles...
                   </div>
                 ) : filteredVehicles.length === 0 ? (
-                  <div className="p-6 text-center text-sm text-gray-500">
+                  <div className="p-6 text-center text-xs text-slate-500">
                     No matching vehicles found.
                   </div>
                 ) : (
@@ -856,8 +888,8 @@ export default function CartrackView({
                     return (
                       <div
                         key={v.vehicleKey}
-                        className={`p-3 hover:bg-gray-50 transition-colors ${
-                          selectedKey === v.vehicleKey ? "bg-blue-50/70" : ""
+                        className={`px-3.5 py-2.5 hover:bg-slate-50/80 transition-colors ${
+                          selectedKey === v.vehicleKey ? "bg-slate-100/80" : ""
                         }`}
                       >
                         <div className="flex items-start justify-between gap-3">
@@ -865,90 +897,93 @@ export default function CartrackView({
                             <img
                               src={v.photoUrl}
                               alt={v.displayName}
-                              className={`w-10 h-10 rounded-full object-cover shrink-0 border-2 ${
+                              className={`w-9 h-9 rounded-full object-cover shrink-0 border-2 mt-0.5 ${
                                 v.highestSeverity === "overdue"
                                   ? "border-red-600"
                                   : v.highestSeverity === "warning" ||
                                       v.almostReached5000
-                                    ? "border-orange-500"
+                                    ? "border-amber-500"
                                     : isMoving
-                                      ? "border-green-600"
+                                      ? "border-emerald-600"
                                       : "border-blue-600"
                               }`}
                             />
                           )}
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-sm font-semibold text-gray-900">
+                              <span className="text-[13px] font-semibold text-slate-900">
                                 {v.displayName}
                               </span>
-                              <span className="text-xs font-mono text-gray-500">
+                              <span className="text-[11px] font-mono text-slate-500">
                                 {v.registration}
                               </span>
-                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-700">
-                                {v.vehicleTypeName}
+                              <span className="text-[11px] text-slate-400">
+                                · {v.vehicleTypeName}
                               </span>
                               <span
-                                className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${
-                                  isMoving
-                                    ? "bg-emerald-100 text-emerald-700"
-                                    : "bg-slate-100 text-slate-600"
+                                className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                                  isMoving ? "text-emerald-700" : "text-slate-500"
                                 }`}
                               >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    isMoving ? "bg-emerald-600" : "bg-slate-400"
+                                  }`}
+                                />
                                 {isMoving
-                                  ? `Moving ${v.speedKmh != null ? `${Math.round(v.speedKmh)} km/h` : ""}`
+                                  ? `Moving${v.speedKmh != null ? ` ${Math.round(v.speedKmh)} km/h` : ""}`
                                   : "Parked"}
                               </span>
                             </div>
 
                             {v.positionDescription && (
-                              <p className="text-xs text-gray-500 mt-1 truncate">
+                              <p className="text-[11px] text-slate-500 mt-0.5 truncate">
                                 {v.positionDescription}
                               </p>
                             )}
 
                             <div className="mt-2">
-                              <div className="flex items-center justify-between text-xs mb-1">
-                                <span className="text-gray-600">
-                                  Total run:{" "}
-                                  <strong className="text-gray-900">
+                              <div className="flex items-center justify-between text-[11px] mb-1">
+                                <span className="text-slate-600 font-mono tabular-nums">
+                                  Total{" "}
+                                  <strong className="text-slate-900">
                                     {v.totalKmRun.toLocaleString()} km
                                   </strong>
                                 </span>
-                                <span className="text-gray-500">
-                                  Oil cycle: {v.primaryKmRun.toLocaleString()} /{" "}
+                                <span className="text-slate-500 font-mono tabular-nums">
+                                  Oil {v.primaryKmRun.toLocaleString()} /{" "}
                                   {v.primaryDueKm.toLocaleString()} km
                                 </span>
                               </div>
-                              <div className="h-1.5 w-full bg-gray-100 rounded-full overflow-hidden">
+                              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
                                 <div
                                   className={`h-full rounded-full ${
                                     v.highestSeverity === "overdue"
-                                      ? "bg-red-500"
+                                      ? "bg-red-600"
                                       : v.highestSeverity === "warning"
-                                        ? "bg-orange-500"
-                                        : "bg-emerald-500"
+                                        ? "bg-amber-500"
+                                        : "bg-emerald-600"
                                   }`}
                                   style={{ width: `${pct}%` }}
                                 />
                               </div>
                             </div>
 
-                            {/* Milestone chips */}
-                            <div className="mt-2 flex flex-wrap gap-1.5">
+                            {/* Milestone indicators */}
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
                               {v.maintenance.map((m) => (
                                 <span
                                   key={m.ruleId}
-                                  className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                                  className={`text-[10.5px] font-mono tabular-nums px-1.5 py-0.25 rounded border ${
                                     m.severity === "overdue"
-                                      ? "bg-red-100 text-red-800 border-red-300 font-semibold"
+                                      ? "bg-red-50 text-red-700 border-red-200 font-semibold"
                                       : m.severity === "warning"
-                                        ? "bg-orange-100 text-orange-800 border-orange-300 font-semibold"
-                                        : "bg-gray-50 text-gray-600 border-gray-200"
+                                        ? "bg-amber-50 text-amber-800 border-amber-200 font-semibold"
+                                        : "bg-slate-50 text-slate-600 border-slate-200"
                                   }`}
                                   title={m.message}
                                 >
-                                  {m.ruleName}: {m.kmSinceService.toLocaleString()} /{" "}
+                                  {m.ruleName}: {m.kmSinceService.toLocaleString()}/
                                   {m.dueKm.toLocaleString()} km
                                 </span>
                               ))}
@@ -956,12 +991,12 @@ export default function CartrackView({
                           </div>
 
                           <div className="shrink-0 flex flex-col items-end gap-1.5">
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1">
                               {canEditVehicles && (
                                 <button
                                   type="button"
                                   onClick={() => openEditVehicleModal(v)}
-                                  className="px-2.5 py-1 text-xs font-medium text-gray-700 bg-white border border-gray-300 rounded hover:bg-gray-50"
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
                                 >
                                   Edit
                                 </button>
@@ -970,38 +1005,39 @@ export default function CartrackView({
                                 <button
                                   type="button"
                                   onClick={() => setSelectedKey(v.vehicleKey)}
-                                  className="px-2.5 py-1 text-xs font-medium text-blue-600 bg-white border border-blue-500 rounded hover:bg-blue-50"
+                                  className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50"
                                 >
                                   Locate
                                 </button>
                               )}
                             </div>
-                            {canMarkServiced && (() => {
-                              const oilMaint =
-                                v.maintenance.find((m) => m.ruleId === "change-oil") ||
-                                v.maintenance[0];
-                              if (!oilMaint) return null;
-                              const busy =
-                                markingKey === `${v.vehicleKey}:${oilMaint.ruleId}`;
-                              return (
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() =>
-                                    void handleMarkServiced(
-                                      v,
-                                      oilMaint.ruleId,
-                                      oilMaint.ruleName
-                                    )
-                                  }
-                                  className="px-2.5 py-1 text-xs font-medium text-emerald-700 bg-white border border-emerald-600 rounded hover:bg-emerald-50 disabled:opacity-50"
-                                >
-                                  {busy ? "Saving..." : "Already Change Oil"}
-                                </button>
-                              );
-                            })()}
+                            {canMarkServiced &&
+                              (() => {
+                                const oilMaint =
+                                  v.maintenance.find((m) => m.ruleId === "change-oil") ||
+                                  v.maintenance[0];
+                                if (!oilMaint) return null;
+                                const busy =
+                                  markingKey === `${v.vehicleKey}:${oilMaint.ruleId}`;
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleMarkServiced(
+                                        v,
+                                        oilMaint.ruleId,
+                                        oilMaint.ruleName
+                                      )
+                                    }
+                                    className="px-2 py-0.5 text-[11px] font-medium text-emerald-700 bg-emerald-50/50 border border-emerald-300 rounded hover:bg-emerald-100 disabled:opacity-50"
+                                  >
+                                    {busy ? "Saving..." : "Oil Done"}
+                                  </button>
+                                );
+                              })()}
                             {v.eventTs && (
-                              <span className="text-[10px] text-gray-400">
+                              <span className="text-[10px] font-mono text-slate-400">
                                 {v.eventTs}
                               </span>
                             )}
