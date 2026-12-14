@@ -1011,31 +1011,6 @@ export default function CartrackView({
                                 </button>
                               )}
                             </div>
-                            {canMarkServiced &&
-                              (() => {
-                                const oilMaint =
-                                  v.maintenance.find((m) => m.ruleId === "change-oil") ||
-                                  v.maintenance[0];
-                                if (!oilMaint) return null;
-                                const busy =
-                                  markingKey === `${v.vehicleKey}:${oilMaint.ruleId}`;
-                                return (
-                                  <button
-                                    type="button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      void handleMarkServiced(
-                                        v,
-                                        oilMaint.ruleId,
-                                        oilMaint.ruleName
-                                      )
-                                    }
-                                    className="px-2 py-0.5 text-[11px] font-medium text-emerald-700 bg-emerald-50/50 border border-emerald-300 rounded hover:bg-emerald-100 disabled:opacity-50"
-                                  >
-                                    {busy ? "Saving..." : "Oil Done"}
-                                  </button>
-                                );
-                              })()}
                             {v.eventTs && (
                               <span className="text-[10px] font-mono text-slate-400">
                                 {v.eventTs}
