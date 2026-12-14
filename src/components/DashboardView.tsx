@@ -349,7 +349,13 @@ function isInRegion10(
   );
 }
 
-export default function Dashboard() {
+export default function DashboardView({
+  isActive = true,
+  cartrackBadgeCount = 0,
+}: {
+  isActive?: boolean;
+  cartrackBadgeCount?: number;
+} = {}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [offlineDevices, setOfflineDevices] = useState<Device[]>([]);
   const [offlineSites, setOfflineSites] = useState<Project[]>([]);
@@ -815,9 +821,14 @@ export default function Dashboard() {
               <button
                 type="button"
                 onClick={() => router.push("/cartrack")}
-                className="px-3.5 py-1.5 text-sm font-medium rounded-md text-gray-600 hover:bg-gray-100"
+                className="px-3.5 py-1.5 text-sm font-medium rounded-md text-gray-600 hover:bg-gray-100 inline-flex items-center gap-1.5"
               >
                 Cartrack
+                {cartrackBadgeCount > 0 && (
+                  <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-red-600 text-white">
+                    {cartrackBadgeCount}
+                  </span>
+                )}
               </button>
             </nav>
           </div>
@@ -1043,6 +1054,7 @@ export default function Dashboard() {
           <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden h-[300px] lg:h-auto lg:row-span-2 min-h-0">
             <DashboardMap
               sites={mapSites}
+              active={isActive}
               emptyText="No offline sites in Region 10"
             />
           </div>

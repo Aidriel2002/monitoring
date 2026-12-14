@@ -43,10 +43,12 @@ export default function CartrackMap({
   vehicles,
   selectedKey,
   onSelectVehicle,
+  active = true,
 }: {
   vehicles: LiveCartrackVehicle[];
   selectedKey: string | null;
   onSelectVehicle?: (vehicleKey: string) => void;
+  active?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
@@ -275,16 +277,28 @@ export default function CartrackMap({
       markersByKeyRef.current.set(v.vehicleKey, marker);
     }
 
-    if (mappable.length > 0 && !hasFittedRef.current) {
+    if (active && mappable.length > 0 && !hasFittedRef.current) {
       hasFittedRef.current = true;
       if (moving.length === 0) {
         flyToAll(false);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, vehicles, highlightedKey]);
+  }, [ready, active, vehicles, highlightedKey]);
 
   const hasMoving = moving.length > 0;
+
+  // Re-measure Leaflet cleanly when switching back to the Cartrack tab.
+  useEffect(() => {
+    if (!ready || !active || !mapRef.current) return;
+    mapRef.current.invalidateSize({ animate: false });
+    if (mappableRef.current.length > 0 && !hasFittedRef.current) {
+      hasFittedRef.current = true;
+      if (movingRef.current.length === 0) {
+        flyToAll(false);
+      }
+    }
+  }, [ready, active, flyToAll]);
 
   // 15-second cycle through moving vehicles, then 15s Fit All view, then repeat
   useEffect(() => {
@@ -318,10 +332,10 @@ export default function CartrackMap({
     return () => window.clearInterval(id);
   }, [autoTour, hasMoving]);
 
-  // Animate map camera when the active tour step advances
+  // Animate map camera when the active tour step advances or tab becomes visible
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !autoTour || mappableRef.current.length === 0) return;
+    if (!ready || !active || !map || !autoTour || mappableRef.current.length === 0) return;
 
     const movingList = movingRef.current;
     if (movingList.length === 0) return;
@@ -336,12 +350,12 @@ export default function CartrackMap({
     } else {
       flyToAll(true);
     }
-  }, [ready, autoTour, tourStep, moving.length, flyToAll]);
+  }, [ready, active, autoTour, tourStep, moving.length, flyToAll]);
 
   // Fly smoothly to selected vehicle when chosen manually via Locate button
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !selectedKey) return;
+    if (!ready || !active || !map || !selectedKey) return;
     const target = mappable.find((v) => v.vehicleKey === selectedKey);
     if (!target) return;
     setAutoTour(false);
@@ -351,7 +365,7 @@ export default function CartrackMap({
     const marker = markersByKeyRef.current.get(selectedKey);
     marker?.openPopup();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, selectedKey]);
+  }, [ready, active, selectedKey]);
 
   return (
     <div className="relative w-full h-full min-h-[360px]">

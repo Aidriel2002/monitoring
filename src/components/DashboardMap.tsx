@@ -36,9 +36,11 @@ function activeIndex(index: number, length: number): number {
 export default function DashboardMap({
   sites,
   emptyText = "No sites with coordinates yet",
+  active = true,
 }: {
   sites: MapSite[];
   emptyText?: string;
+  active?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
@@ -273,9 +275,16 @@ export default function DashboardMap({
     return () => window.clearInterval(id);
   }, []);
 
+  // Re-measure Leaflet when switching back to this tab from display:none.
+  useEffect(() => {
+    if (!ready || !active || !mapRef.current) return;
+    mapRef.current.invalidateSize({ animate: false });
+    relayoutLabels();
+  }, [ready, active, relayoutLabels]);
+
   // Move the view: fitBounds overview on first data, flyTo afterwards.
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !active) return;
     const list = sitesRef.current;
     if (list.length === 0) return;
 
@@ -303,7 +312,7 @@ export default function DashboardMap({
       duration: FLY_DURATION_S,
       easeLinearity: 0.25,
     });
-  }, [index, ready, sites.length]);
+  }, [index, ready, active, sites.length]);
 
   // Re-highlight when the tour moves to another site.
   useEffect(() => {
@@ -318,8 +327,8 @@ export default function DashboardMap({
     };
   }, []);
 
-  const active = activeIndex(index, sites.length);
-  const activeSite = active >= 0 ? sites[active] : null;
+  const activeIdx = activeIndex(index, sites.length);
+  const activeSite = activeIdx >= 0 ? sites[activeIdx] : null;
 
   return (
     <div className="relative h-full w-full bg-gray-100">
@@ -340,7 +349,7 @@ export default function DashboardMap({
             {activeSite.name}
           </span>
           <span className="text-gray-400 shrink-0">
-            {active + 1} / {sites.length}
+            {activeIdx + 1} / {sites.length}
           </span>
         </div>
       ) : (

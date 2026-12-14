@@ -39,7 +39,13 @@ function getGMT8Date(): string {
   });
 }
 
-export default function CartrackDashboardPage() {
+export default function CartrackView({
+  isActive = true,
+  onAlertCountChange,
+}: {
+  isActive?: boolean;
+  onAlertCountChange?: (count: number) => void;
+} = {}) {
   const router = useRouter();
 
   const [loading, setLoading] = useState(true);
@@ -65,6 +71,10 @@ export default function CartrackDashboardPage() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [markingKey, setMarkingKey] = useState<string | null>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const isActiveRef = useRef(isActive);
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
@@ -126,12 +136,21 @@ export default function CartrackDashboardPage() {
 
   useEffect(() => {
     let lastVersion = readCartrackSettingsVersion();
+    let hiddenTicks = 0;
     void fetchLive(true);
 
     const poll = window.setInterval(() => {
       const curr = readCartrackSettingsVersion();
       const changed = curr !== "" && curr !== lastVersion;
       if (changed) lastVersion = curr;
+
+      // Poll every 15s when visible, or every 60s when in the background to keep the badge fresh.
+      if (!isActiveRef.current && !changed) {
+        hiddenTicks = (hiddenTicks + 1) % 4;
+        if (hiddenTicks !== 0) return;
+      } else {
+        hiddenTicks = 0;
+      }
       void fetchLive(changed);
     }, LIVE_POLL_SECONDS * 1000);
 
@@ -246,6 +265,10 @@ export default function CartrackDashboardPage() {
     [vehicles]
   );
 
+  useEffect(() => {
+    onAlertCountChange?.(nearLimitVehicles.length);
+  }, [nearLimitVehicles.length, onAlertCountChange]);
+
   const filteredVehicles = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return vehicles;
@@ -289,9 +312,14 @@ export default function CartrackDashboardPage() {
               <button
                 type="button"
                 onClick={() => router.push("/cartrack")}
-                className="px-3.5 py-1.5 text-sm font-semibold rounded-md bg-blue-600 text-white"
+                className="px-3.5 py-1.5 text-sm font-semibold rounded-md bg-blue-600 text-white inline-flex items-center gap-1.5"
               >
                 Cartrack
+                {nearLimitVehicles.length > 0 && (
+                  <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-red-600 text-white">
+                    {nearLimitVehicles.length}
+                  </span>
+                )}
               </button>
             </nav>
           </div>
@@ -468,6 +496,7 @@ export default function CartrackDashboardPage() {
             <CartrackMap
               vehicles={vehicles}
               selectedKey={selectedKey}
+              active={isActive}
               onSelectVehicle={(k) => setSelectedKey(k)}
             />
           </div>
