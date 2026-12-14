@@ -331,7 +331,7 @@ export default function DashboardMap({
   const activeSite = activeIdx >= 0 ? sites[activeIdx] : null;
 
   return (
-    <div className="relative h-full w-full bg-slate-100">
+    <div className="relative z-0 isolate h-full w-full bg-slate-100">
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
       {sites.length === 0 && (

@@ -445,8 +445,8 @@ export default function CartrackMap({
       ref={wrapperRef}
       className={
         useCssFullscreen
-          ? "fixed inset-0 z-[1200] w-screen h-screen bg-slate-100"
-          : "relative w-full h-full min-h-[360px]"
+          ? "fixed inset-0 z-[1200] w-screen h-screen bg-slate-100 isolate"
+          : "relative z-0 isolate w-full h-full min-h-[360px]"
       }
     >
       <div ref={containerRef} className="w-full h-full z-0" />

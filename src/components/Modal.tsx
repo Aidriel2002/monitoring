@@ -27,7 +27,7 @@ export default function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto py-8 px-4">
+    <div className="fixed inset-0 z-[2000] flex items-start justify-center overflow-y-auto py-8 px-4">
       <div
         className="absolute inset-0 bg-black/30"
         onClick={onClose}
