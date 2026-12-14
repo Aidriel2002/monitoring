@@ -7,13 +7,6 @@ import { authFetch } from "@/lib/auth-fetch";
 import { getSupabase } from "@/lib/supabase";
 import DashboardMap, { MapSite } from "@/components/DashboardMap";
 import {
-  CARTRACK_BROADCAST_CHANNEL,
-  CARTRACK_SETTINGS_EVENT,
-  notifyCartrackSettingsUpdated,
-  readCartrackSettingsVersion,
-  type LiveCartrackVehicle,
-} from "@/lib/cartrack-types";
-import {
   DASHBOARD_CHANNEL_PREFIX,
   DASHBOARD_EVENT,
 } from "@/lib/realtime";
@@ -376,8 +369,6 @@ export default function Dashboard() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [manualCooldown, setManualCooldown] = useState(0);
-  const [cartrackVehicles, setCartrackVehicles] = useState<LiveCartrackVehicle[]>([]);
-  const [markingMaintKey, setMarkingMaintKey] = useState<string | null>(null);
   const fetchAllRef = useRef<(mode?: boolean | "auto") => void>(() => {});
   const inFlightRef = useRef(false);
   // Mirror of syncFailed for the countdown-tick effect (no stale closure).
@@ -776,95 +767,6 @@ export default function Dashboard() {
     [offlineSites]
   );
 
-  const loadMaintenance = useCallback(async (force = false) => {
-    try {
-      const res = await authFetch(
-        force ? "/api/cartrack/vehicles?force=1" : "/api/cartrack/vehicles",
-        { cache: "no-store" }
-      );
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.vehicles)) {
-        setCartrackVehicles(data.vehicles as LiveCartrackVehicle[]);
-      }
-    } catch {
-      // non-fatal on monitoring dashboard
-    }
-  }, []);
-
-  // Fetch Cartrack vehicle maintenance status (real-time API + synced config).
-  useEffect(() => {
-    let lastVersion = readCartrackSettingsVersion();
-    void loadMaintenance(true);
-
-    const id = window.setInterval(() => {
-      const curr = readCartrackSettingsVersion();
-      const changed = curr !== "" && curr !== lastVersion;
-      if (changed) lastVersion = curr;
-      void loadMaintenance(changed);
-    }, 60_000);
-
-    const onSettingsSync = () => {
-      lastVersion = readCartrackSettingsVersion();
-      void loadMaintenance(true);
-    };
-
-    const onFocus = () => {
-      const curr = readCartrackSettingsVersion();
-      if (curr && curr !== lastVersion) {
-        lastVersion = curr;
-        void loadMaintenance(true);
-      }
-    };
-
-    window.addEventListener(CARTRACK_SETTINGS_EVENT, onSettingsSync);
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("storage", onFocus);
-
-    let bc: BroadcastChannel | null = null;
-    try {
-      bc = new BroadcastChannel(CARTRACK_BROADCAST_CHANNEL);
-      bc.onmessage = onSettingsSync;
-    } catch {
-      // BroadcastChannel optional
-    }
-
-    return () => {
-      window.clearInterval(id);
-      window.removeEventListener(CARTRACK_SETTINGS_EVENT, onSettingsSync);
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("storage", onFocus);
-      if (bc) bc.close();
-    };
-  }, [loadMaintenance]);
-
-  async function handleMarkVehicleMaintDone(
-    v: LiveCartrackVehicle,
-    ruleId: string
-  ) {
-    setMarkingMaintKey(`${v.vehicleKey}:${ruleId}`);
-    try {
-      const res = await authFetch("/api/settings/cartrack", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "markServiced",
-          vehicleKey: v.vehicleKey,
-          vehicleId: v.vehicleId,
-          registration: v.registration,
-          ruleId,
-          completedAtKm: v.totalKmRun,
-        }),
-      });
-      if (res.ok) {
-        notifyCartrackSettingsUpdated();
-        await loadMaintenance(true);
-      }
-    } finally {
-      setMarkingMaintKey(null);
-    }
-  }
-
   // Offline sites in Region 10 with coordinates, for the auto-touring map.
   const mapSites = useMemo<MapSite[]>(
     () =>
@@ -884,14 +786,6 @@ export default function Dashboard() {
           offlineCount: p.offlineCount,
         })),
     [projects]
-  );
-
-  const vehicleMaintenanceAlerts = useMemo(
-    () =>
-      cartrackVehicles.filter(
-        (v) => v.almostReached5000 || v.highestSeverity !== "ok"
-      ),
-    [cartrackVehicles]
   );
 
   return (
@@ -921,14 +815,9 @@ export default function Dashboard() {
               <button
                 type="button"
                 onClick={() => router.push("/cartrack")}
-                className="px-3.5 py-1.5 text-sm font-medium rounded-md text-gray-600 hover:bg-gray-100 inline-flex items-center gap-1.5"
+                className="px-3.5 py-1.5 text-sm font-medium rounded-md text-gray-600 hover:bg-gray-100"
               >
                 Cartrack
-                {vehicleMaintenanceAlerts.length > 0 && (
-                  <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-red-600 text-white">
-                    {vehicleMaintenanceAlerts.length}
-                  </span>
-                )}
               </button>
             </nav>
           </div>
@@ -941,10 +830,7 @@ export default function Dashboard() {
               {String(refreshCountdown % 60).padStart(2, "0")}
             </span>
             <button
-              onClick={() => {
-                fetchAll(true);
-                void loadMaintenance(true);
-              }}
+              onClick={() => fetchAll(true)}
               disabled={refreshDisabled}
               className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md shadow-sm hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
@@ -1151,85 +1037,6 @@ export default function Dashboard() {
             </div>
           </div>
         </div>
-
-        {vehicleMaintenanceAlerts.length > 0 ? (
-          <div className="shrink-0 bg-amber-50 border-2 border-amber-400 rounded-xl px-4 py-3 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-bold text-amber-900">
-                  Vehicle maintenance
-                </span>
-                <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-red-600 text-white">
-                  {vehicleMaintenanceAlerts.length} alert(s) &middot; Needs Change Oil
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => router.push("/cartrack")}
-                className="px-3 py-1 text-xs font-semibold text-amber-900 bg-white border border-amber-500 rounded hover:bg-amber-100"
-              >
-                Open Cartrack
-              </button>
-            </div>
-            <div className="mt-2 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-              {vehicleMaintenanceAlerts.map((v) => {
-                const flagged = v.maintenance.filter((m) => m.severity !== "ok");
-                const targetRuleId = flagged[0]?.ruleId || "change-oil";
-                const isOil = targetRuleId === "change-oil";
-                const busy = markingMaintKey === `${v.vehicleKey}:${targetRuleId}`;
-                return (
-                  <div
-                    key={v.vehicleKey}
-                    className="bg-white border border-amber-200 rounded-lg px-3 py-2 text-xs flex flex-col gap-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-gray-900 truncate">
-                        {v.displayName} ({v.registration})
-                      </span>
-                      <span className="font-mono font-semibold text-red-700 shrink-0">
-                        {v.totalKmRun.toLocaleString()} km
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-amber-800 font-medium">
-                        {flagged[0]?.message ||
-                          `Reached ${v.totalKmRun.toLocaleString()} km — needs change oil!`}
-                      </p>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          void handleMarkVehicleMaintDone(v, targetRuleId)
-                        }
-                        className="px-2 py-0.5 text-[11px] font-medium text-emerald-700 bg-white border border-emerald-500 rounded hover:bg-emerald-50 disabled:opacity-50 shrink-0"
-                      >
-                        {busy
-                          ? "Saving..."
-                          : isOil
-                            ? "Already Change Oil"
-                            : "Already Done"}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : cartrackVehicles.length > 0 ? (
-          <div className="shrink-0 bg-white border border-gray-200 rounded-xl px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 shadow-sm">
-            <span>
-              <strong className="text-gray-900">Vehicle maintenance:</strong>{" "}
-              All {cartrackVehicles.length} vehicle(s) under 4,990 km alert threshold.
-            </span>
-            <button
-              type="button"
-              onClick={() => router.push("/cartrack")}
-              className="text-blue-600 font-medium hover:underline"
-            >
-              View Cartrack &rarr;
-            </button>
-          </div>
-        ) : null}
 
         <main className="flex-1 min-h-0 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)]">
           {/* Left column: site map — auto-tours every site, one per 30s */}
