@@ -5,7 +5,8 @@ export type FunnyAlarmPresetId =
   | "rubber-duck"
   | "sad-trombone"
   | "ufo"
-  | "chicken-panic";
+  | "chicken-panic"
+  | "maniudto-na-ta";
 
 export interface FunnyAlarmPreset {
   id: FunnyAlarmPresetId;
@@ -14,6 +15,8 @@ export interface FunnyAlarmPreset {
   tagline: string;
   defaultMessage: string;
   badgeClass: string;
+  /** Optional audio file path in public/ (loops smoothly across 30s alarms). */
+  audioUrl?: string;
 }
 
 export interface PresetAlarmTemplate {
@@ -109,6 +112,16 @@ export const FUNNY_ALARM_PRESETS: readonly FunnyAlarmPreset[] = [
       "BAWK BAWK BAWK! Nothing is on fire, it is just your scheduled alarm!",
     badgeClass: "bg-orange-100 text-orange-800 border-orange-300",
   },
+  {
+    id: "maniudto-na-ta",
+    name: "Guys, Maniudto Na Ta!",
+    emoji: "🍽️",
+    tagline: "Trimmed 3s–8s clip looped for 30 seconds",
+    defaultMessage:
+      "Guys, ah maniudto na ta! Time for your scheduled break / check-in!",
+    badgeClass: "bg-pink-100 text-pink-800 border-pink-300",
+    audioUrl: "/alarms/maniudto-na-ta.mp3",
+  },
 ];
 
 export const QUICK_PRESET_ALARMS: readonly PresetAlarmTemplate[] = [
@@ -123,12 +136,12 @@ export const QUICK_PRESET_ALARMS: readonly PresetAlarmTemplate[] = [
   },
   {
     key: "lunch-patrol",
-    label: "Lunch Break Reminder",
+    label: "Guys, Maniudto Na Ta!",
     time: "12:00",
     days: [1, 2, 3, 4, 5],
-    soundId: "rubber-duck",
+    soundId: "maniudto-na-ta",
     message:
-      "Squeak squeak! Step away from the screen for lunch — routers can wait 30 minutes!",
+      "Guys, ah maniudto na ta! Step away from the screen for lunch!",
   },
   {
     key: "afternoon-check",

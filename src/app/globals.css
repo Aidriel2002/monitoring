@@ -74,6 +74,25 @@ textarea::placeholder {
   display: none;
 }
 
+/* High-contrast badge behind Cartrack vehicle names above map markers. */
+.leaflet-tooltip.map-vehicle-label {
+  background: rgba(15, 23, 42, 0.92);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  border-radius: 6px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+  padding: 2px 7px;
+  margin-top: -4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.leaflet-tooltip.map-vehicle-label::before {
+  display: none;
+}
+
 /* Always-visible thin scrollbars for the dashboard list panels.
    Windows/Chrome overlay scrollbars stay hidden until hover/scroll —
    these ::-webkit rules force a persistent, slim scrollbar instead. */

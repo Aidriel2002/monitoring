@@ -18,7 +18,12 @@ import {
   type PresetAlarmTemplate,
   type ScheduledAlarm,
 } from "@/lib/alarm-presets";
-import { playFunnyAlarm, unlockAlarmAudio } from "@/lib/alarm-sound";
+import {
+  playFunnyAlarm,
+  preloadFunnyAlarmAudio,
+  stopAllFunnyAlarms,
+  unlockAlarmAudio,
+} from "@/lib/alarm-sound";
 import {
   notifyAlarmsUpdated,
   triggerAlarmToastPreview,
@@ -115,6 +120,7 @@ export default function AlarmSettings() {
 
   useEffect(() => {
     void loadAlarms();
+    preloadFunnyAlarmAudio("maniudto-na-ta");
   }, []);
 
   useEffect(() => {
@@ -165,6 +171,7 @@ export default function AlarmSettings() {
   }
 
   async function handlePreviewSound(soundId: FunnyAlarmPresetId) {
+    stopAllFunnyAlarms();
     await unlockAlarmAudio();
     playFunnyAlarm(soundId);
   }
@@ -175,6 +182,7 @@ export default function AlarmSettings() {
     soundId: FunnyAlarmPresetId;
     message: string;
   }) {
+    stopAllFunnyAlarms();
     await unlockAlarmAudio();
     triggerAlarmToastPreview(alarm);
   }

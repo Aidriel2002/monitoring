@@ -1,0 +1,467 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Map as LeafletMap, Layer, LayerGroup } from "leaflet";
+import "leaflet/dist/leaflet.css";
+import type { LiveCartrackVehicle } from "@/lib/cartrack-types";
+
+type LeafletModule = typeof import("leaflet");
+
+const TOUR_INTERVAL_MS = 15_000;
+const TOUR_FOCUS_ZOOM = 15;
+const FLY_DURATION_S = 1.4;
+
+function isVehicleMoving(v: LiveCartrackVehicle): boolean {
+  return v.ignition === true || (v.speedKmh != null && v.speedKmh > 0);
+}
+
+function getVehicleStatusColor(v: LiveCartrackVehicle): {
+  border: string;
+  label: string;
+} {
+  if (v.highestSeverity === "overdue") {
+    return { border: "#dc2626", label: "Overdue" };
+  }
+  if (v.highestSeverity === "warning" || v.almostReached5000) {
+    return { border: "#f97316", label: "Nearly overdue" };
+  }
+  if (isVehicleMoving(v)) {
+    return { border: "#16a34a", label: "Moving" };
+  }
+  return { border: "#2563eb", label: "Parked" };
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export default function CartrackMap({
+  vehicles,
+  selectedKey,
+  onSelectVehicle,
+}: {
+  vehicles: LiveCartrackVehicle[];
+  selectedKey: string | null;
+  onSelectVehicle?: (vehicleKey: string) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<LeafletMap | null>(null);
+  const layerRef = useRef<LayerGroup | null>(null);
+  const leafletRef = useRef<LeafletModule | null>(null);
+  const markersByKeyRef = useRef<Map<string, Layer>>(new Map());
+  const hasFittedRef = useRef(false);
+  const nextTickAtRef = useRef(Date.now() + TOUR_INTERVAL_MS);
+  const [ready, setReady] = useState(false);
+  const [autoTour, setAutoTour] = useState(true);
+  const [tourStep, setTourStep] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(
+    Math.ceil(TOUR_INTERVAL_MS / 1000)
+  );
+
+  const mappable = useMemo(
+    () =>
+      vehicles.filter(
+        (
+          v
+        ): v is LiveCartrackVehicle & { latitude: number; longitude: number } =>
+          v.latitude != null &&
+          v.longitude != null &&
+          Number.isFinite(v.latitude) &&
+          Number.isFinite(v.longitude)
+      ),
+    [vehicles]
+  );
+
+  const moving = useMemo(
+    () => mappable.filter((v) => isVehicleMoving(v)),
+    [mappable]
+  );
+
+  const mappableRef = useRef(mappable);
+  const movingRef = useRef(moving);
+  useEffect(() => {
+    mappableRef.current = mappable;
+  }, [mappable]);
+  useEffect(() => {
+    movingRef.current = moving;
+  }, [moving]);
+
+  const activeTourStep =
+    moving.length > 0 ? tourStep % (moving.length + 1) : 0;
+  const activeTourVehicle =
+    autoTour && moving.length > 0 && activeTourStep < moving.length
+      ? moving[activeTourStep]
+      : null;
+  const isFitAllPhase =
+    moving.length === 0 || (autoTour && activeTourStep === moving.length);
+  const highlightedKey = autoTour
+    ? activeTourVehicle?.vehicleKey ?? null
+    : selectedKey;
+
+  // Initialize Leaflet map once
+  useEffect(() => {
+    let disposed = false;
+    let observer: ResizeObserver | null = null;
+    (async () => {
+      const L = (await import("leaflet")).default;
+      if (disposed || !containerRef.current) return;
+      leafletRef.current = L;
+      const map = L.map(containerRef.current, {
+        center: [8.4542, 124.6319], // Northern Mindanao / Philippines default
+        zoom: 7,
+      });
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap contributors",
+      }).addTo(map);
+      layerRef.current = L.layerGroup().addTo(map);
+      mapRef.current = map;
+      setReady(true);
+
+      observer = new ResizeObserver(() => {
+        if (!disposed && mapRef.current === map) {
+          map.invalidateSize({ animate: false });
+        }
+      });
+      observer.observe(containerRef.current);
+    })();
+
+    return () => {
+      disposed = true;
+      setReady(false);
+      observer?.disconnect();
+      if (mapRef.current) {
+        mapRef.current.off();
+        mapRef.current.remove();
+      }
+      mapRef.current = null;
+      layerRef.current = null;
+      leafletRef.current = null;
+      markersByKeyRef.current.clear();
+    };
+  }, []);
+
+  const flyToAll = useCallback((smooth = true) => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    const list = mappableRef.current;
+    if (!L || !map || list.length === 0) return;
+    if (list.length === 1) {
+      if (smooth) {
+        map.flyTo([list[0].latitude, list[0].longitude], TOUR_FOCUS_ZOOM, {
+          duration: FLY_DURATION_S,
+        });
+      } else {
+        map.setView([list[0].latitude, list[0].longitude], TOUR_FOCUS_ZOOM);
+      }
+      return;
+    }
+    const bounds = L.latLngBounds(
+      list.map((v) => [v.latitude, v.longitude] as [number, number])
+    );
+    if (smooth) {
+      map.flyToBounds(bounds, {
+        padding: [45, 45],
+        maxZoom: 15,
+        duration: FLY_DURATION_S,
+      });
+    } else {
+      map.fitBounds(bounds, { padding: [45, 45], maxZoom: 15 });
+    }
+  }, []);
+
+  function handleFitAllClick() {
+    if (moving.length > 0) {
+      setAutoTour(true);
+      setTourStep(moving.length);
+      nextTickAtRef.current = Date.now() + TOUR_INTERVAL_MS;
+      setSecondsLeft(Math.ceil(TOUR_INTERVAL_MS / 1000));
+    }
+    flyToAll(true);
+  }
+
+  // Update markers whenever live vehicle coordinates refresh
+  useEffect(() => {
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    const layer = layerRef.current;
+    if (!ready || !L || !map || !layer) return;
+
+    layer.clearLayers();
+    markersByKeyRef.current.clear();
+
+    for (const v of mappable) {
+      const statusColor = getVehicleStatusColor(v);
+      const isSelected = v.vehicleKey === highlightedKey;
+
+      let marker: Layer;
+      if (v.photoUrl) {
+        const size = isSelected ? 48 : 40;
+        const icon = L.divIcon({
+          className: "",
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+          popupAnchor: [0, -(size / 2)],
+          html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;border:4px solid ${statusColor.border};box-shadow:0 3px 10px rgba(0,0,0,0.35);overflow:hidden;background:#ffffff;box-sizing:border-box;"><img src="${escapeHtml(v.photoUrl)}" alt="${escapeHtml(v.displayName)}" style="width:100%;height:100%;object-fit:cover;display:block;" /></div>`,
+        });
+        marker = L.marker([v.latitude, v.longitude], { icon });
+      } else {
+        marker = L.circleMarker([v.latitude, v.longitude], {
+          radius: isSelected ? 10 : 8,
+          fillColor: "#ffffff",
+          color: statusColor.border,
+          weight: isSelected ? 4 : 3,
+          opacity: 1,
+          fillOpacity: 1,
+        });
+      }
+
+      const speedText =
+        v.speedKmh != null ? `${Math.round(v.speedKmh)} km/h` : "0 km/h";
+      const ignText =
+        v.ignition === true ? "ON" : v.ignition === false ? "OFF" : "Unknown";
+      const alertLines = v.maintenance
+        .filter((m) => m.severity !== "ok")
+        .map(
+          (m) =>
+            `<div style="color:${m.severity === "overdue" ? "#b91c1c" : "#c2410c"};font-weight:600;margin-top:2px;">• ${escapeHtml(m.message)}</div>`
+        )
+        .join("");
+
+      const photoHeaderHtml = v.photoUrl
+        ? `<img src="${escapeHtml(v.photoUrl)}" alt="${escapeHtml(v.displayName)}" style="width:38px;height:38px;border-radius:9999px;object-fit:cover;border:3px solid ${statusColor.border};flex-shrink:0;" />`
+        : "";
+
+      const popupHtml = `
+        <div style="min-width:220px;font-size:12px;line-height:1.4;">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+            ${photoHeaderHtml}
+            <div>
+              <div style="font-weight:700;font-size:13px;color:#111827;">${escapeHtml(v.displayName)}</div>
+              <div style="color:#6b7280;">${escapeHtml(v.registration)} · ${escapeHtml(v.vehicleTypeName)}</div>
+            </div>
+          </div>
+          <div><strong>Status:</strong> <span style="color:${statusColor.border};font-weight:700;">${escapeHtml(statusColor.label)}</span></div>
+          <div><strong>Speed:</strong> ${escapeHtml(speedText)} · <strong>Ignition:</strong> ${escapeHtml(ignText)}</div>
+          <div><strong>Total Km Run:</strong> ${v.totalKmRun.toLocaleString()} km</div>
+          <div><strong>Coords:</strong> ${v.latitude.toFixed(5)}, ${v.longitude.toFixed(5)}</div>
+          ${v.positionDescription ? `<div><strong>Location:</strong> ${escapeHtml(v.positionDescription)}</div>` : ""}
+          ${v.eventTs ? `<div style="color:#6b7280;font-size:11px;margin-top:3px;">Updated: ${escapeHtml(v.eventTs)}</div>` : ""}
+          ${alertLines}
+        </div>
+      `;
+
+      marker.bindPopup(popupHtml);
+      marker.bindTooltip(
+        `${v.displayName}${v.speedKmh && v.speedKmh > 0 ? ` (${Math.round(v.speedKmh)} km/h)` : ""}`,
+        {
+          permanent: true,
+          direction: "top",
+          offset: [0, v.photoUrl ? -26 : -12],
+          className: "map-vehicle-label",
+        }
+      );
+
+      marker.on("click", () => {
+        setAutoTour(false);
+        onSelectVehicle?.(v.vehicleKey);
+      });
+
+      marker.addTo(layer);
+      markersByKeyRef.current.set(v.vehicleKey, marker);
+    }
+
+    if (mappable.length > 0 && !hasFittedRef.current) {
+      hasFittedRef.current = true;
+      if (moving.length === 0) {
+        flyToAll(false);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, vehicles, highlightedKey]);
+
+  const hasMoving = moving.length > 0;
+
+  // 15-second cycle through moving vehicles, then 15s Fit All view, then repeat
+  useEffect(() => {
+    if (!ready || !autoTour || !hasMoving) return;
+    nextTickAtRef.current = Date.now() + TOUR_INTERVAL_MS;
+    setSecondsLeft(Math.ceil(TOUR_INTERVAL_MS / 1000));
+
+    const id = window.setInterval(() => {
+      nextTickAtRef.current = Date.now() + TOUR_INTERVAL_MS;
+      setSecondsLeft(Math.ceil(TOUR_INTERVAL_MS / 1000));
+      setTourStep((prev) => {
+        const len = movingRef.current.length;
+        if (len === 0) return 0;
+        return (prev + 1) % (len + 1);
+      });
+    }, TOUR_INTERVAL_MS);
+
+    return () => window.clearInterval(id);
+  }, [ready, autoTour, hasMoving]);
+
+  // 1s countdown badge for the tour overlay
+  useEffect(() => {
+    if (!autoTour || !hasMoving) return;
+    const id = window.setInterval(() => {
+      const remain = Math.max(
+        0,
+        Math.ceil((nextTickAtRef.current - Date.now()) / 1000)
+      );
+      setSecondsLeft(remain);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [autoTour, hasMoving]);
+
+  // Animate map camera when the active tour step advances
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || !autoTour || mappableRef.current.length === 0) return;
+
+    const movingList = movingRef.current;
+    if (movingList.length === 0) return;
+
+    const step = tourStep % (movingList.length + 1);
+    if (step < movingList.length) {
+      const target = movingList[step];
+      if (!target) return;
+      map.flyTo([target.latitude, target.longitude], TOUR_FOCUS_ZOOM, {
+        duration: FLY_DURATION_S,
+      });
+    } else {
+      flyToAll(true);
+    }
+  }, [ready, autoTour, tourStep, moving.length, flyToAll]);
+
+  // Fly smoothly to selected vehicle when chosen manually via Locate button
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || !selectedKey) return;
+    const target = mappable.find((v) => v.vehicleKey === selectedKey);
+    if (!target) return;
+    setAutoTour(false);
+    map.flyTo([target.latitude, target.longitude], TOUR_FOCUS_ZOOM, {
+      duration: 1.0,
+    });
+    const marker = markersByKeyRef.current.get(selectedKey);
+    marker?.openPopup();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, selectedKey]);
+
+  return (
+    <div className="relative w-full h-full min-h-[360px]">
+      <div ref={containerRef} className="w-full h-full z-0" />
+
+      {/* Live legend & controls overlay */}
+      <div className="absolute top-3 right-3 z-[400] flex items-center gap-2">
+        <div className="bg-white/95 backdrop-blur border border-gray-200 rounded-md shadow-sm px-2.5 py-1 text-[11px] text-gray-700 flex items-center gap-2.5">
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-green-600 inline-block" />
+            Moving
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block" />
+            Parked
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-orange-500 inline-block" />
+            Nearly overdue
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-600 inline-block" />
+            Overdue
+          </span>
+        </div>
+        {mappable.length > 0 && (
+          <>
+            {moving.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!autoTour) {
+                    nextTickAtRef.current = Date.now() + TOUR_INTERVAL_MS;
+                    setSecondsLeft(Math.ceil(TOUR_INTERVAL_MS / 1000));
+                  }
+                  setAutoTour((a) => !a);
+                }}
+                className={`px-2.5 py-1 text-xs font-medium border rounded-md shadow-sm ${
+                  autoTour
+                    ? "text-emerald-800 bg-emerald-50/95 border-emerald-400 hover:bg-emerald-100"
+                    : "text-gray-700 bg-white/95 border-gray-300 hover:bg-gray-50"
+                }`}
+              >
+                {autoTour ? "Tour: On" : "Resume Tour"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleFitAllClick}
+              className="px-2.5 py-1 text-xs font-medium text-gray-700 bg-white/95 border border-gray-300 rounded-md shadow-sm hover:bg-gray-50"
+            >
+              Fit all ({mappable.length})
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Auto-tour status & 15s countdown overlays */}
+      {mappable.length > 0 && (
+        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur border border-gray-200 rounded-lg shadow-sm px-3 py-1.5 flex items-center gap-2 text-xs">
+          {autoTour && activeTourVehicle ? (
+            <>
+              <span className="w-2.5 h-2.5 rounded-full bg-green-600 animate-pulse shrink-0" />
+              <span className="font-semibold text-gray-900 truncate max-w-[14rem]">
+                {activeTourVehicle.displayName}
+                {activeTourVehicle.speedKmh != null &&
+                activeTourVehicle.speedKmh > 0
+                  ? ` (${Math.round(activeTourVehicle.speedKmh)} km/h)`
+                  : ""}
+              </span>
+              <span className="text-gray-500 shrink-0">
+                Moving {activeTourStep + 1} / {moving.length}
+              </span>
+            </>
+          ) : autoTour && isFitAllPhase ? (
+            <>
+              <span className="w-2.5 h-2.5 rounded-full bg-blue-600 shrink-0" />
+              <span className="font-semibold text-gray-900">
+                {moving.length > 0
+                  ? `Fit all view · ${mappable.length} vehicles`
+                  : `Fit all view · no moving vehicles (${mappable.length})`}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="w-2.5 h-2.5 rounded-full bg-gray-400 shrink-0" />
+              <span className="text-gray-700">Manual view</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {autoTour && moving.length > 0 && (
+        <div className="absolute bottom-7 right-3 z-[400] bg-white/95 border border-gray-200 rounded px-2.5 py-1 text-[11px] font-medium text-gray-700 shadow-sm">
+          {activeTourStep === moving.length - 1
+            ? `Fit all in ${secondsLeft}s`
+            : activeTourStep === moving.length
+              ? `Next moving in ${secondsLeft}s`
+              : `Next vehicle in ${secondsLeft}s`}
+        </div>
+      )}
+
+      {mappable.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-[390]">
+          <div className="bg-white/90 border border-gray-200 rounded-lg px-4 py-3 text-sm text-gray-600 shadow">
+            No live vehicle GPS coordinates yet. Check Cartrack API settings or
+            wait for a status ping.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

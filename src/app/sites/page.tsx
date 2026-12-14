@@ -203,12 +203,18 @@ export default function SitesPage() {
     <div className="h-screen w-screen bg-gray-50 p-6 overflow-auto">
       <div className="w-full">
         <header className="mb-6 flex justify-between items-center">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
             <button
               onClick={() => router.push("/dashboard")}
               className="px-3 py-2 text-sm font-medium text-gray-600 bg-transparent border border-gray-500 rounded-md hover:bg-gray-100"
             >
               &larr; Dashboard
+            </button>
+            <button
+              onClick={() => router.push("/cartrack")}
+              className="px-3 py-2 text-sm font-medium text-blue-600 bg-white border border-blue-500 rounded-md hover:bg-blue-50"
+            >
+              Cartrack
             </button>
             <h1 className="text-2xl font-bold text-gray-900">All Sites</h1>
           </div>

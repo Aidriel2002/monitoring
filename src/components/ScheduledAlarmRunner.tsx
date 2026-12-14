@@ -14,6 +14,7 @@ import {
 } from "@/lib/alarm-presets";
 import {
   playFunnyAlarm,
+  preloadFunnyAlarmAudio,
   stopAllFunnyAlarms,
   unlockAlarmAudio,
 } from "@/lib/alarm-sound";
@@ -169,18 +170,26 @@ export default function ScheduledAlarmRunner() {
     [clearSoundRepeat]
   );
 
-  const unmuteAndPlay = useCallback(async (uid: number, soundId: FunnyAlarmPresetId) => {
-    const ok = await unlockAlarmAudio();
-    if (!ok) return;
-    const res = playFunnyAlarm(soundId);
-    if (res.played) {
-      setActiveToasts((prev) =>
-        prev.map((t) =>
-          t.uid === uid ? { ...t, audioBlocked: false, muted: false } : t
-        )
-      );
-    }
-  }, []);
+  const unmuteAndPlay = useCallback(
+    async (uid: number, soundId: FunnyAlarmPresetId, expiresAt: number) => {
+      const ok = await unlockAlarmAudio();
+      if (!ok) return;
+      const preset = getAlarmPreset(soundId);
+      const remainingMs = Math.max(1_000, expiresAt - Date.now());
+      const res = playFunnyAlarm(soundId, {
+        loop: Boolean(preset.audioUrl),
+        maxDurationMs: remainingMs,
+      });
+      if (res.played) {
+        setActiveToasts((prev) =>
+          prev.map((t) =>
+            t.uid === uid ? { ...t, audioBlocked: false, muted: false } : t
+          )
+        );
+      }
+    },
+    []
+  );
 
   const showAlarmToast = useCallback(
     (item: {
@@ -193,8 +202,13 @@ export default function ScheduledAlarmRunner() {
       const uid = ++toastUidRef.current;
       const startedAt = Date.now();
       const expiresAt = startedAt + ALARM_TOAST_DURATION_MS;
+      const preset = getAlarmPreset(item.soundId);
+      const isSampleClip = Boolean(preset.audioUrl);
 
-      const firstPlay = playFunnyAlarm(item.soundId);
+      const firstPlay = playFunnyAlarm(item.soundId, {
+        loop: isSampleClip,
+        maxDurationMs: ALARM_TOAST_DURATION_MS,
+      });
 
       setNowMs(startedAt);
       setActiveToasts((prev) => [
@@ -213,24 +227,26 @@ export default function ScheduledAlarmRunner() {
         },
       ]);
 
-      // Repeat the funny alarm inside the 30-second notification window.
-      const repeatId = window.setInterval(() => {
-        if (Date.now() + 900 >= expiresAt) {
-          clearSoundRepeat(uid);
-          return;
-        }
-        const res = playFunnyAlarm(item.soundId);
-        if (res.played) {
-          setActiveToasts((prev) =>
-            prev.map((t) =>
-              t.uid === uid && t.audioBlocked
-                ? { ...t, audioBlocked: false }
-                : t
-            )
-          );
-        }
-      }, 3_200);
-      soundRepeatTimersRef.current.set(uid, repeatId);
+      // Sample audio clips use native Web Audio looping for 30s; short synths repeat every 3.2s.
+      if (!isSampleClip) {
+        const repeatId = window.setInterval(() => {
+          if (Date.now() + 900 >= expiresAt) {
+            clearSoundRepeat(uid);
+            return;
+          }
+          const res = playFunnyAlarm(item.soundId);
+          if (res.played) {
+            setActiveToasts((prev) =>
+              prev.map((t) =>
+                t.uid === uid && t.audioBlocked
+                  ? { ...t, audioBlocked: false }
+                  : t
+              )
+            );
+          }
+        }, 3_200);
+        soundRepeatTimersRef.current.set(uid, repeatId);
+      }
 
       // Show toast for exactly 30 seconds.
       const expiryId = window.setTimeout(() => {
@@ -251,6 +267,9 @@ export default function ScheduledAlarmRunner() {
       const data = (await res.json()) as { alarms?: ScheduledAlarm[] };
       if (Array.isArray(data.alarms)) {
         setAlarms(data.alarms);
+        for (const a of data.alarms) {
+          preloadFunnyAlarmAudio(a.soundId);
+        }
       }
     } catch {
       // ignore transient network errors
@@ -439,7 +458,9 @@ export default function ScheduledAlarmRunner() {
                   {t.audioBlocked ? (
                     <button
                       type="button"
-                      onClick={() => void unmuteAndPlay(t.uid, t.soundId)}
+                      onClick={() =>
+                        void unmuteAndPlay(t.uid, t.soundId, t.expiresAt)
+                      }
                       className="text-xs font-semibold text-amber-800 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded px-2.5 py-1 animate-pulse"
                     >
                       Tap to play funny sound

@@ -5,10 +5,25 @@ interface CacheEntry<T> {
   staleMs: number;
 }
 
-const store = new Map<string, CacheEntry<unknown>>();
-const inflight = new Map<string, Promise<unknown>>();
+const globalCache = globalThis as unknown as {
+  __appCacheStore?: Map<string, CacheEntry<unknown>>;
+  __appCacheInflight?: Map<string, Promise<unknown>>;
+  __appCacheFailUntil?: Map<string, number>;
+};
+
+const store = (globalCache.__appCacheStore ??= new Map<
+  string,
+  CacheEntry<unknown>
+>());
+const inflight = (globalCache.__appCacheInflight ??= new Map<
+  string,
+  Promise<unknown>
+>());
 /** key → earliest next attempt after a loader failure (rate-limit backoff). */
-const failUntil = new Map<string, number>();
+const failUntil = (globalCache.__appCacheFailUntil ??= new Map<
+  string,
+  number
+>());
 const FAIL_BACKOFF_MS = 30_000;
 
 export function cacheGet<T>(key: string): T | undefined {

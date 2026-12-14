@@ -1,13 +1,16 @@
 "use client";
 
-import type { FunnyAlarmPresetId } from "@/lib/alarm-presets";
+import { getAlarmPreset, type FunnyAlarmPresetId } from "@/lib/alarm-presets";
 
 export const ALARM_VOLUME_MULTIPLIER = 3.0; // 300% master gain boost
 
 let sharedCtx: AudioContext | null = null;
 let masterCtx: AudioContext | null = null;
 let masterOutput: GainNode | null = null;
+let playGeneration = 0;
 const activeNodes = new Set<AudioScheduledSourceNode>();
+const decodedBuffers = new Map<string, AudioBuffer>();
+const inflightDecodes = new Map<string, Promise<AudioBuffer | null>>();
 
 function getOutputNode(ctx: AudioContext): AudioNode {
   if (masterOutput && masterCtx === ctx) {
@@ -68,6 +71,7 @@ export function isAlarmAudioBlocked(): boolean {
 }
 
 export function stopAllFunnyAlarms(): void {
+  playGeneration++;
   for (const node of [...activeNodes]) {
     try {
       node.stop();
@@ -76,6 +80,69 @@ export function stopAllFunnyAlarms(): void {
     }
     activeNodes.delete(node);
   }
+}
+
+async function loadAudioBuffer(
+  ctx: AudioContext,
+  audioUrl: string
+): Promise<AudioBuffer | null> {
+  const existing = decodedBuffers.get(audioUrl);
+  if (existing) return existing;
+
+  let pending = inflightDecodes.get(audioUrl);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const res = await fetch(audioUrl, { cache: "force-cache" });
+        if (!res.ok) return null;
+        const arr = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arr);
+        decodedBuffers.set(audioUrl, decoded);
+        return decoded;
+      } catch {
+        return null;
+      } finally {
+        inflightDecodes.delete(audioUrl);
+      }
+    })();
+    inflightDecodes.set(audioUrl, pending);
+  }
+  return pending;
+}
+
+export function preloadFunnyAlarmAudio(soundId: FunnyAlarmPresetId): void {
+  const preset = getAlarmPreset(soundId);
+  if (!preset.audioUrl) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  void loadAudioBuffer(ctx, preset.audioUrl);
+}
+
+function startDecodedClip(
+  ctx: AudioContext,
+  buffer: AudioBuffer,
+  options?: { loop?: boolean; maxDurationMs?: number }
+): number {
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  const startAt = ctx.currentTime + 0.02;
+  const clipMs = Math.max(500, Math.round(buffer.duration * 1000));
+
+  if (options?.loop) {
+    src.loop = true;
+    const stopAfterSec = Math.max(0.5, (options.maxDurationMs ?? 30_000) / 1000);
+    src.connect(getOutputNode(ctx));
+    trackNode(src);
+    src.start(startAt);
+    src.stop(startAt + stopAfterSec);
+    return Math.round(stopAfterSec * 1000);
+  }
+
+  src.loop = false;
+  src.connect(getOutputNode(ctx));
+  trackNode(src);
+  src.start(startAt);
+  return clipMs;
 }
 
 function trackNode(node: AudioScheduledSourceNode): void {
@@ -364,7 +431,10 @@ function playChickenPanic(ctx: AudioContext, base: number): number {
  * Play one of the preset funny alarm sounds using Web Audio API.
  * Never throws; reports `{ played: false }` when browser autoplay blocks audio.
  */
-export function playFunnyAlarm(soundId: FunnyAlarmPresetId): {
+export function playFunnyAlarm(
+  soundId: FunnyAlarmPresetId,
+  options?: { loop?: boolean; maxDurationMs?: number }
+): {
   played: boolean;
   durationMs: number;
 } {
@@ -379,6 +449,24 @@ export function playFunnyAlarm(soundId: FunnyAlarmPresetId): {
 
     if (ctx.state !== "running") {
       return { played: false, durationMs: 0 };
+    }
+
+    const preset = getAlarmPreset(soundId);
+    if (preset.audioUrl) {
+      const cached = decodedBuffers.get(preset.audioUrl);
+      if (cached) {
+        const dur = startDecodedClip(ctx, cached, options);
+        return { played: true, durationMs: dur };
+      }
+      const gen = playGeneration;
+      void loadAudioBuffer(ctx, preset.audioUrl).then((decoded) => {
+        if (!decoded || gen !== playGeneration || ctx.state !== "running") return;
+        startDecodedClip(ctx, decoded, options);
+      });
+      return {
+        played: true,
+        durationMs: options?.loop ? options.maxDurationMs ?? 30_000 : 5_000,
+      };
     }
 
     const base = ctx.currentTime + 0.02;

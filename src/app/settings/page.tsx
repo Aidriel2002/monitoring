@@ -8,6 +8,7 @@ import Modal from "@/components/Modal";
 import ToastContainer, { ToastItem } from "@/components/Toast";
 import ContactDetails from "@/components/ContactDetails";
 import AlarmSettings from "@/components/AlarmSettings";
+import CartrackSettings from "@/components/CartrackSettings";
 
 interface Credential {
   id: string;
@@ -219,12 +220,21 @@ export default function SettingsPage() {
   const [projectsError, setProjectsError] = useState<Record<string, string>>({});
   const [authExpired, setAuthExpired] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "credentials" | "contacts" | "alarms"
+    "credentials" | "contacts" | "alarms" | "cartrack"
   >("credentials");
 
   const router = useRouter();
 
   useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get("tab");
+    if (
+      param === "credentials" ||
+      param === "contacts" ||
+      param === "alarms" ||
+      param === "cartrack"
+    ) {
+      setActiveTab(param);
+    }
     fetchCredentials();
   }, []);
 
@@ -726,8 +736,8 @@ export default function SettingsPage() {
           <div>
             <h1 className="text-3xl font-bold text-gray-900">Settings</h1>
             <p className="mt-2 text-gray-600">
-              Manage API credentials, project selection, contact incharges, and
-              scheduled toast alarms
+              Manage API credentials, project selection, contact incharges,
+              scheduled toast alarms, and Cartrack fleet maintenance
             </p>
           </div>
           <button
@@ -752,18 +762,19 @@ export default function SettingsPage() {
           </div>
         )}
 
-        <div className="flex gap-1 border-b border-gray-200 mb-6">
+        <div className="flex gap-1 border-b border-gray-200 mb-6 overflow-x-auto">
           {(
             [
               ["credentials", "API Credentials"],
               ["contacts", "Contact Details"],
               ["alarms", "Alarm Schedules"],
+              ["cartrack", "Cartrack"],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
               onClick={() => setActiveTab(id)}
-              className={`px-4 py-2 text-sm font-medium rounded-t-md border-b-2 -mb-px ${
+              className={`px-4 py-2 text-sm font-medium rounded-t-md border-b-2 -mb-px whitespace-nowrap ${
                 activeTab === id
                   ? "border-blue-600 text-blue-600"
                   : "border-transparent text-gray-500 hover:text-gray-700"
@@ -776,6 +787,7 @@ export default function SettingsPage() {
 
         {activeTab === "contacts" && <ContactDetails />}
         {activeTab === "alarms" && <AlarmSettings />}
+        {activeTab === "cartrack" && <CartrackSettings />}
 
         {activeTab === "credentials" && (
         <div className="bg-white shadow rounded-lg">
