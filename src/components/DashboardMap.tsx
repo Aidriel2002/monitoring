@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   Map as LeafletMap,
-  Circle,
   CircleMarker,
   LayerGroup,
+  Marker,
 } from "leaflet";
 import "leaflet/dist/leaflet.css";
 
@@ -25,8 +25,6 @@ const TOUR_INTERVAL_MS = 15_000;
 const FLY_DURATION_S = 2.5;
 /** Building-level zoom when parked on a single site. */
 const SITE_ZOOM = 15;
-/** Pulse ring: one full expand/fade cycle. */
-const PULSE_CYCLE_MS = 1600;
 
 function activeIndex(index: number, length: number): number {
   if (length === 0 || index < 0) return -1;
@@ -47,8 +45,7 @@ export default function DashboardMap({
   const layerRef = useRef<LayerGroup | null>(null);
   const leafletRef = useRef<LeafletModule | null>(null);
   const markersRef = useRef<CircleMarker[]>([]);
-  const pulseRef = useRef<Circle | null>(null);
-  const pulseAnimRef = useRef(0);
+  const pulseRef = useRef<Marker | null>(null);
   const sitesRef = useRef<MapSite[]>(sites);
   const indexRef = useRef(-1);
   const initializedRef = useRef(false);
@@ -58,6 +55,14 @@ export default function DashboardMap({
   const [secondsLeft, setSecondsLeft] = useState(
     Math.ceil(TOUR_INTERVAL_MS / 1000)
   );
+  const [docVisible, setDocVisible] = useState(true);
+
+  useEffect(() => {
+    const onVis = () => setDocVisible(!document.hidden);
+    onVis();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
 
   useEffect(() => {
     sitesRef.current = sites;
@@ -83,6 +88,9 @@ export default function DashboardMap({
       });
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
+        keepBuffer: 1,
+        updateWhenIdle: true,
+        updateWhenZooming: false,
         attribution: "&copy; OpenStreetMap contributors",
       }).addTo(map);
       layerRef.current = L.layerGroup().addTo(map);
@@ -90,13 +98,15 @@ export default function DashboardMap({
       setReady(true);
       // The grid stretches this container after init — without re-measuring,
       // Leaflet keeps the smaller size and the overflow area shows gray.
-      observer = new ResizeObserver(() => map.invalidateSize());
-      observer.observe(container);
+      if (typeof ResizeObserver !== "undefined") {
+        observer = new ResizeObserver(() => map.invalidateSize());
+        observer.observe(container);
+      }
     })();
     return () => {
       disposed = true;
       observer?.disconnect();
-      window.cancelAnimationFrame(pulseAnimRef.current);
+      pulseRef.current?.remove();
       mapRef.current?.remove();
       mapRef.current = null;
       layerRef.current = null;
@@ -107,8 +117,8 @@ export default function DashboardMap({
   }, []);
 
   // Hide permanent labels that would overlap a higher-priority one: the
-  // active site first, then the rest in index order. Runs after style
-  // changes and on zoom/resize, when relative label positions change.
+  // active site first, then the rest in index order. Batches reads before
+  // writes to avoid N synchronous layout thrashing cycles on Smart TVs.
   const relayoutLabels = useCallback(() => {
     const markers = markersRef.current;
     if (markers.length === 0) return;
@@ -120,12 +130,22 @@ export default function DashboardMap({
       order.unshift(act);
     }
 
-    const placed: { l: number; t: number; r: number; b: number }[] = [];
+    const els: Array<{ i: number; el: HTMLElement }> = [];
     for (const i of order) {
       const el = markers[i].getTooltip()?.getElement();
       if (!el) continue;
-      el.style.visibility = "visible";
-      const rect = el.getBoundingClientRect();
+      if (el.style.visibility !== "visible") el.style.visibility = "visible";
+      els.push({ i, el });
+    }
+
+    const rects = els.map((entry) => ({
+      ...entry,
+      rect: entry.el.getBoundingClientRect(),
+    }));
+
+    const placed: { l: number; t: number; r: number; b: number }[] = [];
+    const toHide: HTMLElement[] = [];
+    for (const { i, el, rect } of rects) {
       if (rect.width === 0 && rect.height === 0) continue;
       const box = {
         l: rect.left - 2,
@@ -137,15 +157,18 @@ export default function DashboardMap({
         (p) => box.l < p.r && box.r > p.l && box.t < p.b && box.b > p.t
       );
       if (collides && i !== act) {
-        el.style.visibility = "hidden";
+        toHide.push(el);
         continue;
       }
       placed.push(box);
     }
+    for (const el of toHide) {
+      el.style.visibility = "hidden";
+    }
   }, []);
 
   // Highlight the active marker: bigger dot, permanent name label on top,
-  // and a pulsing radar ring. Runs after marker rebuilds and on tour ticks.
+  // and a compositor-driven CSS radar ring (zero JS animation frames).
   const applyActiveStyle = useCallback(() => {
     const L = leafletRef.current;
     const map = mapRef.current;
@@ -165,39 +188,26 @@ export default function DashboardMap({
       if (isActive) marker.bringToFront();
     });
 
-    // Active marker may now collide with neighbour labels (or vice versa).
     relayoutLabels();
 
-    // Swap the pulsing radar ring to the active site.
-    window.cancelAnimationFrame(pulseAnimRef.current);
     pulseRef.current?.remove();
     pulseRef.current = null;
 
     const site = act >= 0 ? list[act] : null;
     if (!site) return;
 
-    const circle = L.circle([site.latitude, site.longitude], {
-      radius: 10,
-      color: "#f87171",
-      weight: 2,
-      fillColor: "#fca5a5",
-      fillOpacity: 0.35,
+    const pulseMarker = L.marker([site.latitude, site.longitude], {
+      icon: L.divIcon({
+        className: "map-pulse-marker",
+        html: '<div class="map-pulse-ring"></div>',
+        iconSize: [36, 36],
+        iconAnchor: [18, 18],
+      }),
       interactive: false,
+      keyboard: false,
     });
-    circle.addTo(map);
-    pulseRef.current = circle;
-
-    const startedAt = performance.now();
-    const tick = (now: number) => {
-      const phase = ((now - startedAt) % PULSE_CYCLE_MS) / PULSE_CYCLE_MS;
-      circle.setRadius(10 + phase * 30);
-      circle.setStyle({
-        opacity: 1 - phase,
-        fillOpacity: 0.35 * (1 - phase),
-      });
-      pulseAnimRef.current = window.requestAnimationFrame(tick);
-    };
-    pulseAnimRef.current = window.requestAnimationFrame(tick);
+    pulseMarker.addTo(map);
+    pulseRef.current = pulseMarker;
   }, [relayoutLabels]);
 
   // Relative label positions change when the view is zoomed or resized
@@ -255,25 +265,26 @@ export default function DashboardMap({
     };
   }, [sites, ready, applyActiveStyle]);
 
-  // Tour: advance to the next site every TOUR_INTERVAL_MS.
+  // Tour: advance to the next site every TOUR_INTERVAL_MS while visible.
   useEffect(() => {
-    if (!ready || sites.length === 0) return;
-    if (!nextAtRef.current) nextAtRef.current = Date.now() + TOUR_INTERVAL_MS;
+    if (!ready || !active || !docVisible || sites.length === 0) return;
+    nextAtRef.current = Date.now() + TOUR_INTERVAL_MS;
     const id = window.setInterval(() => {
       nextAtRef.current = Date.now() + TOUR_INTERVAL_MS;
       setIndex((i) => (i + 1) % sitesRef.current.length);
     }, TOUR_INTERVAL_MS);
     return () => window.clearInterval(id);
-  }, [ready, sites.length]);
+  }, [ready, active, docVisible, sites.length]);
 
   // Countdown ticker for the overlay badge.
   useEffect(() => {
+    if (!ready || !active || !docVisible || sites.length === 0) return;
     const id = window.setInterval(() => {
       const nextAt = nextAtRef.current || Date.now() + TOUR_INTERVAL_MS;
       setSecondsLeft(Math.max(0, Math.ceil((nextAt - Date.now()) / 1000)));
     }, 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [ready, active, docVisible, sites.length]);
 
   // Re-measure Leaflet when switching back to this tab from display:none.
   useEffect(() => {
@@ -284,7 +295,7 @@ export default function DashboardMap({
 
   // Move the view: fitBounds overview on first data, flyTo afterwards.
   useEffect(() => {
-    if (!ready || !active) return;
+    if (!ready || !active || !docVisible) return;
     const list = sitesRef.current;
     if (list.length === 0) return;
 
@@ -312,17 +323,16 @@ export default function DashboardMap({
       duration: FLY_DURATION_S,
       easeLinearity: 0.25,
     });
-  }, [index, ready, active, sites.length]);
+  }, [index, ready, active, docVisible, sites.length]);
 
   // Re-highlight when the tour moves to another site.
   useEffect(() => {
     applyActiveStyle();
   }, [index, applyActiveStyle]);
 
-  // Stop the pulse animation on unmount.
+  // Stop the pulse marker on unmount.
   useEffect(() => {
     return () => {
-      window.cancelAnimationFrame(pulseAnimRef.current);
       pulseRef.current?.remove();
     };
   }, []);
@@ -341,7 +351,7 @@ export default function DashboardMap({
       )}
 
       {activeSite ? (
-        <div className="absolute top-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 flex items-center gap-2 text-xs">
+        <div className="map-hud-surface absolute top-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 flex items-center gap-2 text-xs">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${activeSite.offlineCount > 0 ? "bg-red-600" : "bg-emerald-600"}`}
           />
@@ -354,14 +364,14 @@ export default function DashboardMap({
         </div>
       ) : (
         sites.length > 0 && (
-          <div className="absolute top-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 text-xs font-medium text-slate-700">
+          <div className="map-hud-surface absolute top-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 text-xs font-medium text-slate-700">
             Overview · {sites.length} sites
           </div>
         )
       )}
 
       {sites.length > 0 && (
-        <div className="absolute bottom-2.5 right-2.5 z-[1000] bg-white/95 border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums text-slate-600">
+        <div className="map-hud-surface absolute bottom-2.5 right-2.5 z-[1000] bg-white/95 border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums text-slate-600">
           Next site in {secondsLeft}s
         </div>
       )}

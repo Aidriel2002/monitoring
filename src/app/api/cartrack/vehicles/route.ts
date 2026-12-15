@@ -10,6 +10,7 @@ const FORCE_COOLDOWN_MS = 3_000;
 export async function GET(request: NextRequest) {
   try {
     const wantsForce = request.nextUrl.searchParams.get("force") === "1";
+    const isSummary = request.nextUrl.searchParams.get("summary") === "1";
     const auth = await requireAuthenticatedAccess(request);
     if (!auth.ok) return auth.response;
 
@@ -65,6 +66,15 @@ export async function GET(request: NextRequest) {
         const filteredVehicles = snapshot.vehicles.filter((v) =>
           allowedSet.has(v.vehicleKey)
         );
+        const branchNearLimitCount = filteredVehicles.filter(
+          (v) => v.almostReached5000 || v.highestSeverity !== "ok"
+        ).length;
+        if (isSummary) {
+          return NextResponse.json({
+            configured: snapshot.configured,
+            alertCount: branchNearLimitCount,
+          });
+        }
         const totalFleetKm =
           Math.round(
             filteredVehicles.reduce((sum, v) => sum + v.totalKmRun, 0) * 10
@@ -97,6 +107,16 @@ export async function GET(request: NextRequest) {
           vehicleCustomizations,
           groups: groupSummaries,
           access: accessMeta,
+        });
+      }
+
+      if (isSummary) {
+        const adminNearLimitCount = snapshot.vehicles.filter(
+          (v) => v.almostReached5000 || v.highestSeverity !== "ok"
+        ).length;
+        return NextResponse.json({
+          configured: snapshot.configured,
+          alertCount: adminNearLimitCount,
         });
       }
 

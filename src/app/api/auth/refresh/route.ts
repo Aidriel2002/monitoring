@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { isSecureRequest } from "@/lib/auth-access";
 
 function parseCookies(request: Request): Record<string, string> {
   const cookieHeader = request.headers.get("cookie") || "";
@@ -18,18 +19,19 @@ function parseCookies(request: Request): Record<string, string> {
 function setAuthCookies(
   response: NextResponse,
   accessToken: string,
-  refreshToken: string
+  refreshToken: string,
+  secure: boolean
 ) {
   response.cookies.set("sb-access-token", accessToken, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure,
     sameSite: "lax",
     path: "/",
     maxAge: 60 * 60 * 24 * 7, // 7 days
   });
   response.cookies.set("sb-refresh-token", refreshToken, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure,
     sameSite: "lax",
     path: "/",
     maxAge: 60 * 60 * 24 * 30, // 30 days
@@ -64,7 +66,8 @@ export async function POST(request: Request) {
     return setAuthCookies(
       NextResponse.json({ ok: true }),
       data.session.access_token,
-      data.session.refresh_token
+      data.session.refresh_token,
+      isSecureRequest(request)
     );
   } catch {
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

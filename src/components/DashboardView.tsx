@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { authFetch } from "@/lib/auth-fetch";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import { getSupabase } from "@/lib/supabase";
 import DashboardMap, { MapSite } from "@/components/DashboardMap";
 import {
@@ -58,24 +59,38 @@ interface RateLimitedCredential {
   retryInSeconds: number;
 }
 
+const TIME_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: true,
+});
+
+const DATE_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  weekday: "short",
+});
+
+const LAST_SEEN_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+
 function getGMT8Time(): string {
-  return new Date().toLocaleString("en-US", {
-    timeZone: "Asia/Shanghai",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: true,
-  }) + " GMT+8";
+  return `${TIME_FMT.format(new Date())} GMT+8`;
 }
 
 function getGMT8Date(): string {
-  return new Date().toLocaleDateString("en-US", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    weekday: "short",
-  });
+  return DATE_FMT.format(new Date());
 }
 
 /** v2: versioned so a window saved by the old 100-min build is ignored. */
@@ -209,15 +224,7 @@ function formatOfflineDays(lastOnline: number): string {
 /** Compact last-seen moment for list rows (no timezone suffix). */
 function formatLastSeenShort(lastOnline: number): string {
   if (!lastOnline) return "";
-  return new Date(lastOnline).toLocaleString("en-US", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  });
+  return LAST_SEEN_FMT.format(new Date(lastOnline));
 }
 
 /** Accent color for an outage: red (long) → orange → amber (recent). */
@@ -228,53 +235,74 @@ function outageSeverity(days: number): { border: string; text: string } {
   return { border: "border-amber-400", text: "text-amber-600" };
 }
 
-/** Scroll speed for the auto-scrolling offline lists (ms per 1px step). */
-const AUTO_SCROLL_INTERVAL_MS = 50;
+/** Scroll speed for the auto-scrolling offline lists (TV-friendly ~7 Hz, 2px step). */
+const AUTO_SCROLL_INTERVAL_MS = 140;
+const AUTO_SCROLL_STEP_PX = 2;
 /** How long the auto-scroll rests after wrapping to the top. */
 const AUTO_SCROLL_PAUSE_MS = 3_000;
 
 /**
- * Continuously scroll a list down 1px at a time; when it reaches the bottom
- * it jumps back to the top, rests for 3 seconds, then keeps scrolling.
- * Manual scrolling (wheel, touch, scrollbar drag) also pauses it for
- * 3 seconds so the user can read.
+ * Gently scroll a list down 2px at ~7 Hz; pauses automatically when hidden,
+ * off-tab, or manually scrolled, and caches maxScroll to prevent layout thrashing
+ * on low-power Smart TV browsers.
  */
-function useAutoScroll(ref: RefObject<HTMLElement | null>): void {
+function useAutoScroll(ref: RefObject<HTMLElement | null>, enabled: boolean): void {
   useEffect(() => {
+    if (!enabled) return;
     const el = ref.current;
     if (!el) return;
 
     let pausedUntil = 0;
     let lastSetTop = el.scrollTop;
+    let maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    let ticksSinceMeasure = 0;
+
+    const measure = () => {
+      maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      ticksSinceMeasure = 0;
+    };
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
 
     // Any scroll we didn't cause ourselves is a user interaction.
     const onScroll = () => {
-      if (Math.abs(el.scrollTop - lastSetTop) > 2) {
+      if (Math.abs(el.scrollTop - lastSetTop) > 4) {
         pausedUntil = Date.now() + AUTO_SCROLL_PAUSE_MS;
       }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
 
     const id = window.setInterval(() => {
-      if (Date.now() < pausedUntil) return;
-      const max = el.scrollHeight - el.clientHeight;
-      if (max <= 1) return; // nothing to overflow-scroll
-      const next = el.scrollTop + 1;
-      if (next >= max) {
-        lastSetTop = 0;
-        el.scrollTo(0, 0); // reached bottom → loop to top
-        pausedUntil = Date.now() + AUTO_SCROLL_PAUSE_MS; // rest before resuming
-        return;
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now < pausedUntil) return;
+      // Refresh maxScroll only periodically (~once every ~3s) or when needed.
+      if (++ticksSinceMeasure >= 22) measure();
+      if (maxScroll <= 1) return;
+      const next = el.scrollTop + AUTO_SCROLL_STEP_PX;
+      if (next >= maxScroll) {
+        measure();
+        if (next >= maxScroll) {
+          lastSetTop = 0;
+          el.scrollTop = 0;
+          pausedUntil = now + AUTO_SCROLL_PAUSE_MS;
+          return;
+        }
       }
       lastSetTop = next;
-      el.scrollTo(0, next);
+      el.scrollTop = next;
     }, AUTO_SCROLL_INTERVAL_MS);
 
     return () => {
       window.clearInterval(id);
+      ro?.disconnect();
       el.removeEventListener("scroll", onScroll);
     };
-  }, [ref]);
+  }, [ref, enabled]);
 }
 
 function getSiteOldestOffline(site: Project): number {
@@ -462,9 +490,11 @@ export default function DashboardView({
         : autoSync
           ? "/api/dashboard?sync=auto"
           : "/api/dashboard";
-      const dashRes = await authFetch(
+      const dashRes = await fetchWithTimeout(
+        authFetch,
         url,
-        { signal: AbortSignal.timeout(DASHBOARD_FETCH_TIMEOUT_MS) }
+        undefined,
+        DASHBOARD_FETCH_TIMEOUT_MS
       );
 
       if (dashRes.status === 401) {
@@ -690,10 +720,10 @@ export default function DashboardView({
   const offlineDevicesScrollRef = useRef<HTMLDivElement>(null);
   const byProvinceScrollRef = useRef<HTMLDivElement>(null);
   const byProjectScrollRef = useRef<HTMLDivElement>(null);
-  useAutoScroll(offlineSitesScrollRef);
-  useAutoScroll(offlineDevicesScrollRef);
-  useAutoScroll(byProvinceScrollRef);
-  useAutoScroll(byProjectScrollRef);
+  useAutoScroll(offlineSitesScrollRef, isActive);
+  useAutoScroll(offlineDevicesScrollRef, isActive);
+  useAutoScroll(byProvinceScrollRef, isActive);
+  useAutoScroll(byProjectScrollRef, isActive);
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });

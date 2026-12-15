@@ -121,18 +121,23 @@ export default function CartrackMap({
       });
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
+        keepBuffer: 1,
+        updateWhenIdle: true,
+        updateWhenZooming: false,
         attribution: "&copy; OpenStreetMap contributors",
       }).addTo(map);
       layerRef.current = L.layerGroup().addTo(map);
       mapRef.current = map;
       setReady(true);
 
-      observer = new ResizeObserver(() => {
-        if (!disposed && mapRef.current === map) {
-          map.invalidateSize({ animate: false });
-        }
-      });
-      observer.observe(containerRef.current);
+      if (typeof ResizeObserver !== "undefined") {
+        observer = new ResizeObserver(() => {
+          if (!disposed && mapRef.current === map) {
+            map.invalidateSize({ animate: false });
+          }
+        });
+        observer.observe(containerRef.current);
+      }
     })();
 
     return () => {
@@ -305,11 +310,12 @@ export default function CartrackMap({
 
   // 15-second cycle through moving vehicles, then 15s Fit All view, then repeat
   useEffect(() => {
-    if (!ready || !autoTour || !hasMoving) return;
+    if (!ready || !active || !autoTour || !hasMoving) return;
     nextTickAtRef.current = Date.now() + TOUR_INTERVAL_MS;
     setSecondsLeft(Math.ceil(TOUR_INTERVAL_MS / 1000));
 
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       nextTickAtRef.current = Date.now() + TOUR_INTERVAL_MS;
       setSecondsLeft(Math.ceil(TOUR_INTERVAL_MS / 1000));
       setTourStep((prev) => {
@@ -320,12 +326,13 @@ export default function CartrackMap({
     }, TOUR_INTERVAL_MS);
 
     return () => window.clearInterval(id);
-  }, [ready, autoTour, hasMoving]);
+  }, [ready, active, autoTour, hasMoving]);
 
   // 1s countdown badge for the tour overlay
   useEffect(() => {
-    if (!autoTour || !hasMoving) return;
+    if (!active || !autoTour || !hasMoving) return;
     const id = window.setInterval(() => {
+      if (document.hidden) return;
       const remain = Math.max(
         0,
         Math.ceil((nextTickAtRef.current - Date.now()) / 1000)
@@ -333,7 +340,7 @@ export default function CartrackMap({
       setSecondsLeft(remain);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [autoTour, hasMoving]);
+  }, [active, autoTour, hasMoving]);
 
   // Animate map camera when the active tour step advances or tab becomes visible
   useEffect(() => {
@@ -453,7 +460,7 @@ export default function CartrackMap({
 
       {/* Live legend & controls overlay */}
       <div className="absolute top-3 right-3 z-[400] flex flex-wrap items-center justify-end gap-1.5">
-        <div className="bg-white/95 backdrop-blur border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-700 flex items-center gap-2.5">
+        <div className="map-hud-surface bg-white/95 backdrop-blur border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-700 flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1">
             <span className="w-2 h-2 rounded-full bg-emerald-600 inline-block" />
             Moving
@@ -495,7 +502,7 @@ export default function CartrackMap({
             <button
               type="button"
               onClick={handleFitAllClick}
-              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white/95 border border-slate-200 rounded-md hover:bg-slate-50"
+              className="map-hud-surface px-2.5 py-1 text-xs font-medium text-slate-700 bg-white/95 border border-slate-200 rounded-md hover:bg-slate-50"
             >
               Fit all ({mappable.length})
             </button>
@@ -506,7 +513,7 @@ export default function CartrackMap({
           onClick={() => void toggleFullscreen()}
           title={isFullscreen ? "Exit fullscreen (Esc)" : "Fullscreen map view"}
           aria-label={isFullscreen ? "Exit fullscreen map" : "Fullscreen map"}
-          className="px-2.5 py-1 text-xs font-medium text-slate-800 bg-white/95 border border-slate-200 rounded-md hover:bg-slate-50 inline-flex items-center gap-1.5"
+          className="map-hud-surface px-2.5 py-1 text-xs font-medium text-slate-800 bg-white/95 border border-slate-200 rounded-md hover:bg-slate-50 inline-flex items-center gap-1.5"
         >
           {isFullscreen ? (
             <>
@@ -548,7 +555,7 @@ export default function CartrackMap({
 
       {/* Auto-tour status & 15s countdown overlays */}
       {mappable.length > 0 && (
-        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 flex items-center gap-2 text-xs">
+        <div className="map-hud-surface absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur border border-slate-200 rounded-md px-3 py-1.5 flex items-center gap-2 text-xs">
           {autoTour && activeTourVehicle ? (
             <>
               <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse shrink-0" />
@@ -582,7 +589,7 @@ export default function CartrackMap({
       )}
 
       {autoTour && moving.length > 0 && (
-        <div className="absolute bottom-7 right-3 z-[400] bg-white/95 border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums font-medium text-slate-700">
+        <div className="map-hud-surface absolute bottom-7 right-3 z-[400] bg-white/95 border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums font-medium text-slate-700">
           {activeTourStep === moving.length - 1
             ? `Overview in ${secondsLeft}s`
             : activeTourStep === moving.length

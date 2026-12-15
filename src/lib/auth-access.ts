@@ -25,6 +25,25 @@ export function parseRequestCookies(request: Request): Record<string, string> {
 }
 
 /**
+ * Only mark auth cookies `Secure` when the request actually arrived over HTTPS.
+ * Avoids breaking logins on local LAN HTTP deployments (`http://192.168.x.x:3000`)
+ * where production-mode cookies with `Secure` would be silently rejected by browsers.
+ */
+export function isSecureRequest(request: Request): boolean {
+  const xfProto = request.headers
+    .get("x-forwarded-proto")
+    ?.split(",")[0]
+    ?.trim()
+    .toLowerCase();
+  if (xfProto) return xfProto === "https";
+  try {
+    return new URL(request.url).protocol === "https:";
+  } catch {
+    return process.env.NODE_ENV === "production";
+  }
+}
+
+/**
  * Isolated service-role client configured for server-side Supabase Auth admin APIs
  * (creating/updating/deleting branch user accounts) without retaining session state.
  */

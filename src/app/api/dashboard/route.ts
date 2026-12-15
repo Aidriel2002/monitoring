@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { getSupabaseServiceRole } from "@/lib/supabase";
-import { resolveUserAccessInfo } from "@/lib/auth-access";
+import { isSecureRequest, resolveUserAccessInfo } from "@/lib/auth-access";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
 import { durableLoad, durableSave } from "@/lib/dashboard-cache";
 import {
@@ -121,10 +121,13 @@ async function getUser(request: Request): Promise<ResolvedUser> {
 /** Attach renewed auth cookies (from a server-side token refresh) to a response. */
 function applyRefreshedAuth(
   response: NextResponse,
-  refreshedTokens?: { accessToken: string; refreshToken: string }
+  refreshedTokens?: { accessToken: string; refreshToken: string },
+  request?: Request
 ): NextResponse {
   if (!refreshedTokens) return response;
-  const secure = process.env.NODE_ENV === "production";
+  const secure = request
+    ? isSecureRequest(request)
+    : process.env.NODE_ENV === "production";
   response.cookies.set("sb-access-token", refreshedTokens.accessToken, {
     httpOnly: true,
     secure,
@@ -408,7 +411,8 @@ export async function GET(request: Request) {
           statusIntervalSeconds: DEVICE_STATUS_INTERVAL_SECONDS,
           nextUpdateInSeconds: DEVICE_STATUS_INTERVAL_SECONDS,
         }),
-        refreshedTokens
+        refreshedTokens,
+        request
       );
     }
 
@@ -616,7 +620,8 @@ export async function GET(request: Request) {
           nextUpdateInSeconds: REVALIDATE_POLL_SECONDS,
           nextUpdateAt: Date.now() + REVALIDATE_POLL_SECONDS * 1000,
         }),
-        refreshedTokens
+        refreshedTokens,
+        request
       );
     }
 
@@ -713,7 +718,8 @@ export async function GET(request: Request) {
         rebuilding,
         error: rebuildError || undefined,
       }),
-      refreshedTokens
+      refreshedTokens,
+      request
     );
   } catch (error) {
     // Last-resort durable fallback — a 500 with nothing in it is what left the
@@ -735,7 +741,8 @@ export async function GET(request: Request) {
               error:
                 error instanceof Error ? error.message : "Internal server error",
             }),
-            refreshedTokens
+            refreshedTokens,
+            request
           );
         }
       } catch {
