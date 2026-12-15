@@ -71,25 +71,40 @@ export async function loadCartrackConfig(
   }
 
   const sb = getSupabaseServiceRole();
-  const { data, error } = await sb
-    .from(TABLE)
-    .select("config")
-    .eq("user_id", userId)
-    .maybeSingle();
+  const missingTableKey = "cartrack-settings:missing-table";
+  const tableMissing = !options?.force && cacheGet<boolean>(missingTableKey) === true;
 
   let decrypted: CartrackConfig | null = null;
+  let needsFallback = tableMissing;
 
-  if (!error) {
-    decrypted = withDecryptedPassword(data?.config);
-  } else if (isMissingTableError(error)) {
+  if (!tableMissing) {
+    const { data, error } = await sb
+      .from(TABLE)
+      .select("config")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (!error) {
+      decrypted = withDecryptedPassword(data?.config);
+    } else if (isMissingTableError(error)) {
+      cacheSet(missingTableKey, true, 15 * 60_000);
+      needsFallback = true;
+    } else {
+      console.warn("[cartrack-store] load error:", error.message);
+      decrypted = makeDefaultCartrackConfig();
+    }
+  }
+
+  if (needsFallback) {
     const { data: fb } = await sb
       .from(FALLBACK_TABLE)
       .select("value")
       .eq("key", fallbackKey(userId))
       .maybeSingle();
     decrypted = withDecryptedPassword(fb?.value);
-  } else {
-    console.warn("[cartrack-store] load error:", error.message);
+  }
+
+  if (!decrypted) {
     decrypted = makeDefaultCartrackConfig();
   }
 

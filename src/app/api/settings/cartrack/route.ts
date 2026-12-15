@@ -100,6 +100,12 @@ export async function POST(request: NextRequest) {
     const auth = await requireAuthenticatedAccess(request);
     if (!auth.ok) return auth.response;
     const { user, access } = auth;
+    if (access.role === "monitoring") {
+      return NextResponse.json(
+        { error: "Forbidden: Cartrack access not permitted for this account" },
+        { status: 403 }
+      );
+    }
 
     const body = (await request.json().catch(() => null)) as Record<
       string,

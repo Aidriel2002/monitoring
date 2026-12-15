@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { memo, useEffect, useState, useCallback, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { authFetch } from "@/lib/auth-fetch";
 import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import { getSupabase } from "@/lib/supabase";
 import DashboardMap, { MapSite } from "@/components/DashboardMap";
+import MonitoringAccessManager from "@/components/MonitoringAccessManager";
+import Modal from "@/components/Modal";
 import {
   DASHBOARD_CHANNEL_PREFIX,
   DASHBOARD_EVENT,
@@ -235,16 +237,68 @@ function outageSeverity(days: number): { border: string; text: string } {
   return { border: "border-amber-400", text: "text-amber-600" };
 }
 
-/** Scroll speed for the auto-scrolling offline lists (TV-friendly ~7 Hz, 2px step). */
-const AUTO_SCROLL_INTERVAL_MS = 140;
-const AUTO_SCROLL_STEP_PX = 2;
-/** How long the auto-scroll rests after wrapping to the top. */
+/** Auto-scroll speed in px/s driven smoothly at monitor refresh rate (~60fps). */
+const AUTO_SCROLL_PX_PER_SEC = 26;
+/** How long the auto-scroll rests at top/bottom or after manual user scroll. */
 const AUTO_SCROLL_PAUSE_MS = 3_000;
 
 /**
- * Gently scroll a list down 2px at ~7 Hz; pauses automatically when hidden,
- * off-tab, or manually scrolled, and caches maxScroll to prevent layout thrashing
- * on low-power Smart TV browsers.
+ * Isolated clock component so 1s ticks never re-render the dashboard lists/map.
+ */
+const HeaderClock = memo(function HeaderClock() {
+  const [label, setLabel] = useState("");
+  useEffect(() => {
+    const tick = () => setLabel(`${getGMT8Date()} · ${getGMT8Time()}`);
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return (
+    <p className="text-[11px] font-mono tabular-nums text-slate-500">
+      {label}
+    </p>
+  );
+});
+
+/**
+ * Isolated sync countdown badge so 1s countdown ticks never re-render
+ * hundreds of device/site rows on low-power Smart TV browsers.
+ */
+const NextSyncBadge = memo(function NextSyncBadge({
+  onCycleFinished,
+}: {
+  onCycleFinished: () => void;
+}) {
+  const [secs, setSecs] = useState(DEFAULT_INTERVAL_SECONDS);
+  const prevRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const update = () => {
+      const next = readNextRefreshAt();
+      if (!next) return;
+      const remain = secondsUntil(next);
+      setSecs((prev) => (prev === remain ? prev : remain));
+      if (remain === 0 && prevRef.current !== null && prevRef.current > 0) {
+        onCycleFinished();
+      }
+      prevRef.current = remain;
+    };
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => window.clearInterval(id);
+  }, [onCycleFinished]);
+
+  return (
+    <span className="text-[11px] font-mono tabular-nums text-slate-500 px-2 py-1 bg-slate-50 border border-slate-200 rounded">
+      Next sync {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, "0")}
+    </span>
+  );
+});
+
+/**
+ * Smooth 60fps auto-scroll (`requestAnimationFrame`) with zero forced synchronous
+ * layout reflows inside the frame loop: `maxScroll` is measured in ResizeObserver
+ * / wrap-around, and sub-pixel progress accumulates in JS cleanly.
  */
 function useAutoScroll(ref: RefObject<HTMLElement | null>, enabled: boolean): void {
   useEffect(() => {
@@ -253,13 +307,15 @@ function useAutoScroll(ref: RefObject<HTMLElement | null>, enabled: boolean): vo
     if (!el) return;
 
     let pausedUntil = 0;
-    let lastSetTop = el.scrollTop;
+    let lastSetTop = Math.round(el.scrollTop);
+    let virtualTop = el.scrollTop;
     let maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-    let ticksSinceMeasure = 0;
+    let lastFrame = 0;
+    let rafId = 0;
+    let disposed = false;
 
     const measure = () => {
       maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-      ticksSinceMeasure = 0;
     };
 
     let ro: ResizeObserver | null = null;
@@ -268,37 +324,58 @@ function useAutoScroll(ref: RefObject<HTMLElement | null>, enabled: boolean): vo
       ro.observe(el);
     }
 
-    // Any scroll we didn't cause ourselves is a user interaction.
     const onScroll = () => {
       if (Math.abs(el.scrollTop - lastSetTop) > 4) {
-        pausedUntil = Date.now() + AUTO_SCROLL_PAUSE_MS;
+        virtualTop = el.scrollTop;
+        lastSetTop = Math.round(el.scrollTop);
+        pausedUntil = performance.now() + AUTO_SCROLL_PAUSE_MS;
       }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
 
-    const id = window.setInterval(() => {
-      if (document.hidden) return;
-      const now = Date.now();
-      if (now < pausedUntil) return;
-      // Refresh maxScroll only periodically (~once every ~3s) or when needed.
-      if (++ticksSinceMeasure >= 22) measure();
-      if (maxScroll <= 1) return;
-      const next = el.scrollTop + AUTO_SCROLL_STEP_PX;
-      if (next >= maxScroll) {
+    const step = (ts: number) => {
+      if (disposed) return;
+      rafId = window.requestAnimationFrame(step);
+
+      if (document.hidden) {
+        lastFrame = ts;
+        return;
+      }
+
+      if (!lastFrame) {
+        lastFrame = ts;
+        return;
+      }
+
+      const dt = Math.min(ts - lastFrame, 100);
+      lastFrame = ts;
+
+      if (ts < pausedUntil || maxScroll <= 1) return;
+
+      virtualTop += (AUTO_SCROLL_PX_PER_SEC * dt) / 1000;
+      if (virtualTop >= maxScroll) {
         measure();
-        if (next >= maxScroll) {
+        if (virtualTop >= maxScroll) {
+          virtualTop = 0;
           lastSetTop = 0;
           el.scrollTop = 0;
-          pausedUntil = now + AUTO_SCROLL_PAUSE_MS;
+          pausedUntil = ts + AUTO_SCROLL_PAUSE_MS;
           return;
         }
       }
-      lastSetTop = next;
-      el.scrollTop = next;
-    }, AUTO_SCROLL_INTERVAL_MS);
+
+      const targetInt = Math.round(virtualTop);
+      if (targetInt !== lastSetTop) {
+        lastSetTop = targetInt;
+        el.scrollTop = targetInt;
+      }
+    };
+
+    rafId = window.requestAnimationFrame(step);
 
     return () => {
-      window.clearInterval(id);
+      disposed = true;
+      window.cancelAnimationFrame(rafId);
       ro?.disconnect();
       el.removeEventListener("scroll", onScroll);
     };
@@ -380,22 +457,24 @@ function isInRegion10(
 export default function DashboardView({
   isActive = true,
   cartrackBadgeCount = 0,
+  initialAccess = null,
 }: {
   isActive?: boolean;
   cartrackBadgeCount?: number;
+  initialAccess?: {
+    role: "admin" | "monitoring";
+    accountName: string | null;
+    email: string;
+    allowedProjectCount: number | null;
+  } | null;
 } = {}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [offlineDevices, setOfflineDevices] = useState<Device[]>([]);
+  const [realtimeUserId, setRealtimeUserId] = useState<string | null>(null);
   const [offlineSites, setOfflineSites] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
-  // SSR-safe defaults — restore sessionStorage only after mount (hydration).
-  const [currentTime, setCurrentTime] = useState("");
-  const [currentDate, setCurrentDate] = useState("");
   const [rateLimited, setRateLimited] = useState(false);
   const [limitedCreds, setLimitedCreds] = useState<RateLimitedCredential[]>([]);
-  const [refreshCountdown, setRefreshCountdown] = useState(
-    DEFAULT_INTERVAL_SECONDS
-  );
   const [syncFailed, setSyncFailed] = useState(false);
   /** Consecutive failed syncs — drives the escalating retry backoff. */
   const [failCount, setFailCount] = useState(0);
@@ -403,6 +482,13 @@ export default function DashboardView({
   const [profileOpen, setProfileOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [manualCooldown, setManualCooldown] = useState(0);
+  const [accessMeta, setAccessMeta] = useState<{
+    role: "admin" | "monitoring";
+    accountName: string | null;
+    email: string;
+    allowedProjectCount: number | null;
+  } | null>(initialAccess);
+  const [accessModalOpen, setAccessModalOpen] = useState(false);
   const fetchAllRef = useRef<(mode?: boolean | "auto") => void>(() => {});
   const inFlightRef = useRef(false);
   // Mirror of syncFailed for the countdown-tick effect (no stale closure).
@@ -419,7 +505,6 @@ export default function DashboardView({
   // Sync-finished alarm state: beep every few seconds until the deadline.
   const beepUntilRef = useRef(0);
   const beepTimerRef = useRef<number | undefined>(undefined);
-  const prevCountdownRef = useRef<number | null>(null);
 
   const stopBeeping = useCallback(() => {
     if (beepTimerRef.current) {
@@ -456,6 +541,7 @@ export default function DashboardView({
         return;
       }
       writeManualRefreshAt(Date.now());
+      setManualCooldown(Math.ceil(MANUAL_REFRESH_COOLDOWN_MS / 1000));
       setRefreshing(true);
       stopBeeping(); // manual sync acknowledges the alarm
     } else if (inFlightRef.current) {
@@ -481,7 +567,6 @@ export default function DashboardView({
         ] ?? SYNC_RETRY_BACKOFF_SECONDS[0];
       const retryAt = Date.now() + backoff * 1000;
       writeNextRefreshAt(retryAt);
-      setRefreshCountdown(backoff);
     };
 
     try {
@@ -548,6 +633,14 @@ export default function DashboardView({
       }
       const limited = dashData.rateLimitedCredentials || [];
       setLimitedCreds(limited);
+      if (dashData.access && typeof dashData.access === "object") {
+        setAccessMeta(dashData.access);
+      }
+      if (typeof dashData.realtimeUserId === "string" && dashData.realtimeUserId) {
+        setRealtimeUserId((prev) =>
+          prev === dashData.realtimeUserId ? prev : dashData.realtimeUserId
+        );
+      }
 
       const interval =
         typeof dashData.statusIntervalSeconds === "number"
@@ -590,7 +683,6 @@ export default function DashboardView({
         }
       }
       writeNextRefreshAt(next);
-      setRefreshCountdown(secondsUntil(next));
     } catch (error) {
       console.error("Error fetching dashboard:", error);
       syncFailedRef.current = true;
@@ -607,14 +699,6 @@ export default function DashboardView({
     fetchAllRef.current = fetchAll;
   }, [fetchAll]);
 
-  // Restore the running update window after hydration (sessionStorage is client-only).
-  useEffect(() => {
-    const next = readNextRefreshAt();
-    if (next && next > Date.now()) {
-      setRefreshCountdown(secondsUntil(next));
-    }
-  }, []);
-
   useEffect(() => {
     fetchAll();
     // Auto status check every 10m (matches server status TTL).
@@ -622,7 +706,7 @@ export default function DashboardView({
     const whenDue = setInterval(() => {
       const next = readNextRefreshAt();
       if (next && next <= Date.now()) fetchAll("auto");
-    }, 1000);
+    }, 2000);
     return () => {
       clearInterval(poll);
       clearInterval(whenDue);
@@ -631,31 +715,22 @@ export default function DashboardView({
 
   // Supabase realtime — server/webhook pushes rebuilds so we don't poll harder.
   useEffect(() => {
+    if (!realtimeUserId) return;
     const supabase = getSupabase();
-    let cancelled = false;
+    const channel = supabase
+      .channel(`${DASHBOARD_CHANNEL_PREFIX}${realtimeUserId}`)
+      .on("broadcast", { event: DASHBOARD_EVENT }, () => {
+        // Debounce bursts (multi-cred rebuild can emit more than once).
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = window.setTimeout(() => {
+          fetchAllRef.current();
+        }, 400);
+      })
+      .subscribe();
 
-    (async () => {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (cancelled || !user) return;
-
-      const channel = supabase
-        .channel(`${DASHBOARD_CHANNEL_PREFIX}${user.id}`)
-        .on("broadcast", { event: DASHBOARD_EVENT }, () => {
-          // Debounce bursts (multi-cred rebuild can emit more than once).
-          window.clearTimeout(debounceRef.current);
-          debounceRef.current = window.setTimeout(() => {
-            fetchAllRef.current();
-          }, 400);
-        })
-        .subscribe();
-
-      channelRef.current = channel;
-    })();
+    channelRef.current = channel;
 
     return () => {
-      cancelled = true;
       window.clearTimeout(debounceRef.current);
       const ch = channelRef.current;
       if (ch) {
@@ -663,58 +738,35 @@ export default function DashboardView({
         channelRef.current = null;
       }
     };
-  }, []);
+  }, [realtimeUserId]);
 
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(getGMT8Time());
-      setCurrentDate(getGMT8Date());
-    }, 1000);
-    setCurrentTime(getGMT8Time());
-    setCurrentDate(getGMT8Date());
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    // Tick from the persisted deadline so remount does not restart a full window.
-    const timer = setInterval(() => {
-      const next = readNextRefreshAt();
-      if (!next) return;
-      const secs = secondsUntil(next);
-      setRefreshCountdown(secs);
-      // Countdown just hit zero → the sync cycle finished: sound the alarm.
-      // Skipped while a sync is failing — the zero is just the retry window
-      // expiring, not a completed refresh.
-      if (
-        secs === 0 &&
-        prevCountdownRef.current !== null &&
-        prevCountdownRef.current > 0 &&
-        !syncFailedRef.current
-      ) {
-        startBeepSession();
-      }
-      prevCountdownRef.current = secs;
-    }, 1000);
-    return () => clearInterval(timer);
+  const handleCycleFinished = useCallback(() => {
+    if (!syncFailedRef.current) {
+      startBeepSession();
+    }
   }, [startBeepSession]);
 
-  // Manual-refresh cooldown ticker (1/minute spam guard).
+  // Manual-refresh cooldown ticker — only ticks while cooling down.
   useEffect(() => {
-    const tick = () => {
+    const computeRemain = () => {
       const last = readManualRefreshAt();
-      if (!last) {
-        setManualCooldown(0);
-        return;
-      }
+      if (!last) return 0;
       const remain = Math.ceil(
         (MANUAL_REFRESH_COOLDOWN_MS - (Date.now() - last)) / 1000
       );
-      setManualCooldown(remain > 0 ? remain : 0);
+      return remain > 0 ? remain : 0;
     };
-    tick();
-    const timer = setInterval(tick, 1000);
+    const initial = computeRemain();
+    if (initial !== manualCooldown) setManualCooldown(initial);
+    if (initial === 0) return;
+
+    const timer = setInterval(() => {
+      const remain = computeRemain();
+      setManualCooldown(remain);
+      if (remain === 0) clearInterval(timer);
+    }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [manualCooldown]);
 
   const offlineSitesScrollRef = useRef<HTMLDivElement>(null);
   const offlineDevicesScrollRef = useRef<HTMLDivElement>(null);
@@ -824,6 +876,9 @@ export default function DashboardView({
     [projects]
   );
 
+  const isViewer = accessMeta?.role === "monitoring";
+  const isAdmin = accessMeta?.role === "admin";
+
   return (
     <div className="min-h-screen w-full bg-[#F4F5F7] text-slate-900 flex flex-col lg:h-screen lg:overflow-hidden">
       {/* Top Command Bar */}
@@ -832,48 +887,47 @@ export default function DashboardView({
           <div className="flex items-center gap-3">
             <div className="w-2 h-6 rounded-sm bg-slate-900 shrink-0" />
             <div>
-              <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
-                Multifactors Network Monitoring
-              </h1>
-              <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                {currentDate} · {currentTime}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-[15px] font-semibold tracking-tight text-slate-900">
+                  Multifactors Sales Monitoring
+                </h1>
+              </div>
+              <HeaderClock />
             </div>
           </div>
 
-          <nav
-            aria-label="Primary dashboard tabs"
-            className="inline-flex rounded-md bg-slate-100 border border-slate-200 p-0.5"
-          >
-            <button
-              type="button"
-              onClick={() => router.push("/dashboard")}
-              className="px-3 py-1 text-xs font-semibold rounded bg-white text-slate-900 border border-slate-200/80 shadow-2xs"
+          {isAdmin && (
+            <nav
+              aria-label="Primary dashboard tabs"
+              className="inline-flex rounded-md bg-slate-100 border border-slate-200 p-0.5"
             >
-              Network Monitoring
-            </button>
-            <button
-              type="button"
-              onClick={() => router.push("/cartrack")}
-              className="px-3 py-1 text-xs font-medium rounded text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 transition-colors"
-            >
-              Cartrack Fleet
-              {cartrackBadgeCount > 0 && (
-                <span className="inline-flex items-center justify-center px-1.5 py-0.25 text-[10px] font-mono tabular-nums font-semibold rounded bg-red-600 text-white">
-                  {cartrackBadgeCount}
-                </span>
-              )}
-            </button>
-          </nav>
+              <button
+                type="button"
+                onClick={() => router.push("/dashboard")}
+                className="px-3 py-1 text-xs font-semibold rounded bg-white text-slate-900 border border-slate-200/80 shadow-2xs"
+              >
+                Network Monitoring
+              </button>
+              <button
+                type="button"
+                onClick={() => router.push("/cartrack")}
+                className="px-3 py-1 text-xs font-medium rounded text-slate-600 hover:text-slate-900 inline-flex items-center gap-1.5 transition-colors"
+              >
+                Cartrack Fleet
+                {cartrackBadgeCount > 0 && (
+                  <span className="inline-flex items-center justify-center px-1.5 py-0.25 text-[10px] font-mono tabular-nums font-semibold rounded bg-red-600 text-white">
+                    {cartrackBadgeCount}
+                  </span>
+                )}
+              </button>
+            </nav>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-mono tabular-nums text-slate-500 px-2 py-1 bg-slate-50 border border-slate-200 rounded">
-            Next sync {Math.floor(refreshCountdown / 60)}:
-            {String(refreshCountdown % 60).padStart(2, "0")}
-          </span>
+          <NextSyncBadge onCycleFinished={handleCycleFinished} />
           <button
-            onClick={() => fetchAll(true)}
+            onClick={() => fetchAll(isAdmin ? true : "auto")}
             disabled={refreshDisabled}
             className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
           >
@@ -902,12 +956,23 @@ export default function DashboardView({
                 </svg>
                 Syncing...
               </>
-            ) : manualCooldown > 0 ? (
+            ) : isAdmin && manualCooldown > 0 ? (
               `Sync data (${manualCooldown}s)`
-            ) : (
+            ) : isAdmin ? (
               "Sync data"
+            ) : (
+              "Refresh"
             )}
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setAccessModalOpen(true)}
+              className="h-8 px-3 text-xs font-medium text-white bg-slate-900 border border-slate-900 rounded-md hover:bg-slate-800"
+            >
+              Add Access
+            </button>
+          )}
           <button
             onClick={() => router.push("/sites")}
             className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50"
@@ -923,19 +988,41 @@ export default function DashboardView({
               <svg className="w-3.5 h-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
               </svg>
-              <span className="hidden sm:inline">Admin</span>
+              <span className="hidden sm:inline">
+                {isViewer
+                  ? accessMeta?.accountName || "Viewer"
+                  : isAdmin
+                    ? "Admin"
+                    : "Account"}
+              </span>
             </button>
             {profileOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-44 bg-white border border-slate-200 rounded-md shadow-lg z-20 p-1 space-y-0.5">
-                <button
-                  onClick={() => {
-                    setProfileOpen(false);
-                    router.push("/settings");
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-xs font-medium text-slate-700 rounded hover:bg-slate-100"
-                >
-                  Settings
-                </button>
+              <div className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-md shadow-lg z-20 p-1 space-y-0.5">
+                {accessMeta?.email && (
+                  <div className="px-3 py-2 border-b border-slate-100">
+                    <p className="text-xs font-semibold text-slate-900 truncate">
+                      {isViewer
+                        ? accessMeta.accountName || "Monitoring Viewer"
+                        : isAdmin
+                          ? "Administrator"
+                          : "Account"}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">
+                      {accessMeta.email}
+                    </p>
+                  </div>
+                )}
+                {isAdmin && (
+                  <button
+                    onClick={() => {
+                      setProfileOpen(false);
+                      router.push("/settings");
+                    }}
+                    className="w-full text-left px-3 py-1.5 text-xs font-medium text-slate-700 rounded hover:bg-slate-100"
+                  >
+                    Settings
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setProfileOpen(false);
@@ -1366,6 +1453,17 @@ export default function DashboardView({
           </div>
         </main>
       </div>
+
+      {isAdmin && (
+        <Modal
+          wide
+          open={accessModalOpen}
+          title="Monitoring Shared Project Access Console"
+          onClose={() => setAccessModalOpen(false)}
+        >
+          <MonitoringAccessManager compact />
+        </Modal>
+      )}
     </div>
   );
 }

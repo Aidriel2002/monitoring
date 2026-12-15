@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
+import {
+  invalidateAuthTokenCache,
+  parseRequestCookies,
+} from "@/lib/auth-access";
 
-export async function POST() {
+export async function POST(request: Request) {
+  const cookies = parseRequestCookies(request);
+  invalidateAuthTokenCache(cookies["sb-access-token"]);
+
   const response = NextResponse.json({ success: true });
 
   response.cookies.delete("sb-access-token");

@@ -1,7 +1,11 @@
 import { NextResponse, after } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { getSupabaseServiceRole } from "@/lib/supabase";
-import { isSecureRequest, resolveUserAccessInfo } from "@/lib/auth-access";
+import {
+  getAuthenticatedSupabaseUser,
+  isSecureRequest,
+  resolveUserAccessInfo,
+} from "@/lib/auth-access";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
 import { durableLoad, durableSave } from "@/lib/dashboard-cache";
 import {
@@ -39,6 +43,12 @@ import {
 import { parseProjectsCache } from "@/lib/projects-cache";
 import { broadcastDashboardUpdate } from "@/lib/realtime";
 import { processTelegramInbox, sendOfflineReports } from "@/lib/notify";
+import { normalizeEpochMs } from "@/lib/timestamp";
+import { loadOmadaCredentialMap } from "@/lib/credential-omada-store";
+import {
+  getOmadaSitesWithDevices,
+  invalidateOmadaDeviceStatus,
+} from "@/lib/omada";
 
 /**
  * Warn-log rows are reused between cycles while a group's offline count is
@@ -78,6 +88,9 @@ interface ResolvedUser {
 }
 
 async function getUser(request: Request): Promise<ResolvedUser> {
+  const cachedUser = await getAuthenticatedSupabaseUser(request);
+  if (cachedUser) return { user: cachedUser };
+
   const cookieHeader = request.headers.get("cookie") || "";
   const cookies = Object.fromEntries(
     cookieHeader.split(";").map((c) => {
@@ -86,21 +99,9 @@ async function getUser(request: Request): Promise<ResolvedUser> {
     })
   );
 
-  const accessToken = cookies["sb-access-token"];
   const refreshToken = cookies["sb-refresh-token"];
-  const supabase = getSupabaseServiceRole();
-
-  if (accessToken) {
-    const { data } = await supabase.auth.getUser(accessToken);
-    if (data.user) return { user: data.user };
-  }
-
-  // The Supabase access token expires after ~1 hour. Self-heal here with the
-  // refresh token so the dashboard does not 401 and depend on a client
-  // round-trip — that 401 is what left the dashboard frozen (no sites) after
-  // an hour of auto-updates. The renewed tokens are returned so the route can
-  // set them as cookies, keeping the session continuous.
   if (refreshToken) {
+    const supabase = getSupabaseServiceRole();
     const { data, error } = await supabase.auth.refreshSession({
       refresh_token: refreshToken,
     });
@@ -170,6 +171,15 @@ export type OfflineDevice = RuijieDevice & {
   province?: string;
 };
 
+const OFFLINE_WARN_PATTERN =
+  /offline|disconnect|unreachable|down|heart|timeout|loss/i;
+
+function isOfflineWarnLog(log: RuijieWarnLog): boolean {
+  return OFFLINE_WARN_PATTERN.test(
+    `${log.warnTypeDesc || ""} ${log.warnLog || ""}`
+  );
+}
+
 function warnLogsToDevices(
   logs: RuijieWarnLog[],
   groupId: number,
@@ -183,25 +193,41 @@ function warnLogsToDevices(
   );
   if (groupLogs.length === 0 || offlineCount <= 0) return [];
 
-  // Eliminated alarms have no active outage start — `eliminateTime` is the
-  // last moment Ruijie considered the device up, so it is the best available
-  // "last online". Active alarm → outage start (createTime). Keep the sample
-  // with the newest of those per SN, then prefer active alarms / most recent
-  // activity when trimming to the project's offline count.
-  const bySn = new Map<string, { log: RuijieWarnLog; lastOnline: number }>();
+  // Prioritize active offline alarms (!isEliminate) ahead of eliminated ones,
+  // and offline-specific messages ahead of unrelated device warnings, so an
+  // unrelated cleared warning never overwrites the real outage timestamp.
+  const rank = (log: RuijieWarnLog): number => {
+    const offline = isOfflineWarnLog(log);
+    if (!log.isEliminate && offline) return 4;
+    if (!log.isEliminate) return 3;
+    if (offline) return 2;
+    return 1;
+  };
+
+  const bySn = new Map<
+    string,
+    { log: RuijieWarnLog; lastOnline: number; priority: number }
+  >();
   for (const log of groupLogs) {
-    const lastOnline = log.isEliminate ? log.eliminateTime || 0 : log.createTime;
+    const createMs = normalizeEpochMs(log.createTime);
+    const eliminateMs = normalizeEpochMs(log.eliminateTime);
+    const lastOnline = log.isEliminate
+      ? eliminateMs || createMs
+      : createMs;
+    const priority = rank(log);
     const prev = bySn.get(log.sn);
-    if (!prev || lastOnline > prev.lastOnline) {
-      bySn.set(log.sn, { log, lastOnline });
+    if (
+      !prev ||
+      priority > prev.priority ||
+      (priority === prev.priority && lastOnline > prev.lastOnline)
+    ) {
+      bySn.set(log.sn, { log, lastOnline, priority });
     }
   }
 
   return [...bySn.values()]
     .sort((a, b) => {
-      if (a.log.isEliminate !== b.log.isEliminate) {
-        return a.log.isEliminate ? 1 : -1;
-      }
+      if (b.priority !== a.priority) return b.priority - a.priority;
       return b.lastOnline - a.lastOnline;
     })
     .slice(0, offlineCount)
@@ -221,7 +247,7 @@ function warnLogsToDevices(
       buildingId: log.buildId,
       groupId: log.groupId,
       lastOnline,
-      createTime: log.createTime,
+      createTime: normalizeEpochMs(log.createTime),
       staNums: 0,
       staActiveNums: 0,
       softwareVersion: "",
@@ -239,20 +265,29 @@ function warnLogBuildingTimestamp(
       l.warnEntityType === "BUILDING"
   );
   if (buildingLogs.length === 0) return 0;
+  const activeOffline = buildingLogs
+    .filter((l) => !l.isEliminate && isOfflineWarnLog(l))
+    .map((l) => normalizeEpochMs(l.createTime))
+    .filter((t) => t > 0);
+  if (activeOffline.length > 0) return Math.min(...activeOffline);
+
   const active = buildingLogs
-    .filter((l) => !l.isEliminate && l.createTime > 0)
-    .map((l) => l.createTime);
+    .filter((l) => !l.isEliminate)
+    .map((l) => normalizeEpochMs(l.createTime))
+    .filter((t) => t > 0);
   if (active.length > 0) return Math.min(...active);
+
   const eliminated = buildingLogs
-    .filter((l) => l.isEliminate && l.eliminateTime > 0)
-    .map((l) => l.eliminateTime);
+    .filter((l) => l.isEliminate)
+    .map((l) => normalizeEpochMs(l.eliminateTime))
+    .filter((t) => t > 0);
   return eliminated.length > 0 ? Math.max(...eliminated) : 0;
 }
 
 /** Healthy payload matches the 10m status cycle; limited/degraded re-seat to 15s. */
 const DASHBOARD_TTL_MS = DEVICE_STATUS_INTERVAL_SECONDS * 1000;
-/** Degraded / rate-limited payloads get a short in-memory TTL so they self-heal. */
-const DEGRADED_TTL_MS = 15_000;
+/** Degraded / rate-limited payloads wait 60s before re-trying to avoid hammering Supabase/APIs. */
+const DEGRADED_TTL_MS = 60_000;
 /**
  * How long a known-good payload may back a degraded rebuild (fleet/tree
  * failure) instead of blanking the dashboard. Bounded so genuinely-gone
@@ -365,12 +400,39 @@ async function orTimeout<T>(
   }
 }
 
+function filterDashboardPayload(
+  payload: DashboardPayload,
+  allowedProjectSet: Set<number> | null
+): DashboardPayload {
+  if (!allowedProjectSet) return payload;
+  return {
+    ...payload,
+    projects: payload.projects.filter((p) => allowedProjectSet.has(p.groupId)),
+    offlineSites: payload.offlineSites.filter((s) =>
+      allowedProjectSet.has(s.groupId)
+    ),
+    offlineDevices: payload.offlineDevices.filter((d) =>
+      allowedProjectSet.has(d.groupId)
+    ),
+    rateLimitedCredentials: [],
+  };
+}
+
 export async function GET(request: Request) {
   // Kept outside the try so a failure below can still answer with the last
   // durable payload instead of a bare 500.
   let userId: string | null = null;
   let creds: CredentialRow[] | null = null;
   let refreshedTokens: { accessToken: string; refreshToken: string } | undefined;
+  let allowedProjectSet: Set<number> | null = null;
+  let accessMeta:
+    | {
+        role: string;
+        accountName: string | null;
+        email: string;
+        allowedProjectCount: number | null;
+      }
+    | undefined;
   try {
     const resolved = await getUser(request);
     if (!resolved.user) {
@@ -380,18 +442,34 @@ export async function GET(request: Request) {
     const access = await resolveUserAccessInfo(user);
     if (access.role === "branch") {
       return NextResponse.json(
-        { error: "Forbidden: administrator access required" },
+        { error: "Forbidden: monitoring access required" },
         { status: 403 }
       );
     }
-    userId = user.id;
+    if (!access.isActive) {
+      return NextResponse.json(
+        { error: "This monitoring account has been deactivated by an administrator." },
+        { status: 403 }
+      );
+    }
+    const isViewer = access.role === "monitoring";
+    const ownerAdminId = access.adminUserId;
+    allowedProjectSet = isViewer ? new Set(access.allowedProjectIds) : null;
+    userId = ownerAdminId;
     refreshedTokens = resolved.refreshedTokens;
+
+    accessMeta = {
+      role: access.role,
+      accountName: access.branchName,
+      email: user.email || "",
+      allowedProjectCount: isViewer ? access.allowedProjectIds.length : null,
+    };
 
     const supabase = getSupabaseServiceRole();
     const { data: credsData, error: credsError } = await supabase
       .from("api_credentials")
       .select("*")
-      .eq("user_id", user.id)
+      .eq("user_id", ownerAdminId)
       .eq("is_active", true);
 
     if (credsError) {
@@ -410,38 +488,56 @@ export async function GET(request: Request) {
           rateLimitedCredentials: [],
           statusIntervalSeconds: DEVICE_STATUS_INTERVAL_SECONDS,
           nextUpdateInSeconds: DEVICE_STATUS_INTERVAL_SECONDS,
+          access: accessMeta,
         }),
         refreshedTokens,
         request
       );
     }
 
-    const cacheKey = `dashboard:${user.id}`;
+    const cacheKey = `dashboard:${ownerAdminId}`;
     // Every credential in this account shares one Ruijie quota (same bootstrap
     // key, same source IP): once one of them returns code 44, calling the
     // others only earns code 44 for them too — which is how all of them ended
     // up flagged at once. While a cooldown is active, hold the rebuild: the
     // last payload keeps every other credential's projects on screen and only
     // the credential that actually hit the limit is reported.
-    const coolingCred = credRows.some((cred) =>
-      getRateLimitStatus(toRuijieCreds(cred)).limited
+    const coolingCred = credRows.some(
+      (cred) =>
+        Boolean(cred.app_id?.trim() && cred.secret?.trim()) &&
+        getRateLimitStatus(toRuijieCreds(cred)).limited
     );
     const searchParams = new URL(request.url).searchParams;
     // Refresh button: reset the status window and rebuild immediately.
-    // Auto countdown (`?sync=auto`): also forces a live Ruijie status check once
+    // Auto countdown (`?sync=auto`): also forces a live status check once
     // the status window is actually due, instead of serving a slightly-offset cache.
     const forceStatus =
-      searchParams.get("refresh") === "status" && !coolingCred;
+      !isViewer && searchParams.get("refresh") === "status" && !coolingCred;
     const autoSync =
       searchParams.get("sync") === "auto" && !coolingCred;
 
-    // An API was enabled/disabled since the cached payload was built (the
-    // in-memory cache is per-instance on serverless, so a toggle on another
-    // instance never cleared this one). Drop the IN-MEMORY copy so a rebuild
-    // is scheduled — the durable row is deliberately kept: it is the
-    // last-resort answer if that rebuild fails, and applyLiveRateLimits
-    // already hides credentials that are no longer active. Deleting it first
-    // is what left the dashboard with nothing after a 500/502.
+    const invalidateAllProviders = async () => {
+      const omadaForInvalidation = await loadOmadaCredentialMap(
+        ownerAdminId,
+        credRows.map((c) => c.id)
+      );
+      for (const cred of credRows) {
+        if (cred.app_id?.trim() && cred.secret?.trim()) {
+          invalidateDeviceStatus(toRuijieCreds(cred));
+        }
+        const omada = omadaForInvalidation.get(cred.id);
+        if (omada) {
+          invalidateOmadaDeviceStatus({
+            clientId: omada.omadaClientId,
+            clientSecret: omada.omadaClientSecret,
+            baseUrl: omada.omadaBaseUrl,
+            omadacId: omada.omadaOmadacId,
+            credentialId: cred.id,
+          });
+        }
+      }
+    };
+
     const cached = cacheGet<DashboardPayload>(cacheKey);
     if (
       cached &&
@@ -451,18 +547,25 @@ export async function GET(request: Request) {
       cacheClear(cacheKey);
     }
     if (forceStatus) {
-      for (const cred of credRows) {
-        invalidateDeviceStatus(toRuijieCreds(cred));
-      }
+      await invalidateAllProviders();
       cacheClear(cacheKey);
     }
     const mem = cacheGet<DashboardPayload>(cacheKey);
 
-    // Durable Supabase copy — cold starts answer from it instead of redoing
-    // the full rebuild (which on Netlify is tens of seconds of sequential
-    // Ruijie calls). Accepted well past the status TTL: a stale payload with
-    // sites beats a blank one while a background rebuild runs.
-    const durable = await durableLoad<DashboardPayload>(user.id);
+    const ageOf = (p: DashboardPayload) =>
+      typeof p.builtAt === "number" ? Date.now() - p.builtAt : Infinity;
+
+    const memNeedsCheck =
+      !mem ||
+      forceStatus ||
+      ageOf(mem) >= DASHBOARD_TTL_MS - (autoSync ? 15_000 : 0) ||
+      mem.degraded === true;
+
+    // Only hit Supabase `dashboard_cache` when the per-instance memory cache
+    // cannot answer cleanly — saves a DB read on every warm poll/UI refresh.
+    const durable = memNeedsCheck
+      ? await durableLoad<DashboardPayload>(ownerAdminId)
+      : null;
     const durableAgeMs = durable ? Date.now() - durable.builtAtMs : Infinity;
     const durableMarkedStale =
       !!durable && durable.builtAtMs < Date.UTC(2000, 0, 1);
@@ -475,9 +578,6 @@ export async function GET(request: Request) {
       (durableAgeMs <= STALE_DASHBOARD_MAX_AGE_MS || durableMarkedStale)
         ? durable.payload
         : undefined;
-
-    const ageOf = (p: DashboardPayload) =>
-      typeof p.builtAt === "number" ? Date.now() - p.builtAt : Infinity;
 
     let payload: DashboardPayload | undefined = mem;
     if (!payload && durableUsable && durable) payload = durable.payload;
@@ -500,9 +600,7 @@ export async function GET(request: Request) {
       (needsRebuild && !durableMarkedStale && !!payload);
 
     if (forceLiveStatus && !forceStatus) {
-      for (const cred of credRows) {
-        invalidateDeviceStatus(toRuijieCreds(cred));
-      }
+      await invalidateAllProviders();
       cacheClear(cacheKey);
     }
 
@@ -512,7 +610,7 @@ export async function GET(request: Request) {
     let rebuildError: string | null = null;
 
     if (needsRebuild) {
-      pendingRebuild = runRebuild(user.id, cacheKey, credRows, {
+      pendingRebuild = runRebuild(ownerAdminId, cacheKey, credRows, {
         forceGeo: forceStatus,
         forceLiveStatus,
         prev: payload || lastResort,
@@ -541,7 +639,7 @@ export async function GET(request: Request) {
       }
     }
 
-    const uid = user.id;
+    const uid = ownerAdminId;
     const backgroundBuild = !!pendingRebuild && !syncBuilt;
     if (pendingRebuild) {
       const pending = pendingRebuild;
@@ -709,14 +807,18 @@ export async function GET(request: Request) {
       nextUpdateAt = Date.now() + REVALIDATE_POLL_SECONDS * 1000;
     }
 
+    const filteredResponse = filterDashboardPayload(response, allowedProjectSet);
+
     return applyRefreshedAuth(
       NextResponse.json({
-        ...response,
+        ...filteredResponse,
+        realtimeUserId: ownerAdminId,
         statusIntervalSeconds: DEVICE_STATUS_INTERVAL_SECONDS,
         nextUpdateInSeconds,
         nextUpdateAt,
         rebuilding,
         error: rebuildError || undefined,
+        access: accessMeta,
       }),
       refreshedTokens,
       request
@@ -730,7 +832,10 @@ export async function GET(request: Request) {
       try {
         const durable = await durableLoad<DashboardPayload>(userId);
         if (durable) {
-          const response = applyLiveRateLimits(durable.payload, creds);
+          const response = filterDashboardPayload(
+            applyLiveRateLimits(durable.payload, creds),
+            allowedProjectSet
+          );
           return applyRefreshedAuth(
             NextResponse.json({
               ...response,
@@ -740,6 +845,7 @@ export async function GET(request: Request) {
               rebuilding: true,
               error:
                 error instanceof Error ? error.message : "Internal server error",
+              ...(accessMeta ? { access: accessMeta } : {}),
             }),
             refreshedTokens,
             request
@@ -767,6 +873,10 @@ type CredentialRow = {
   selected_received_group_ids: number[] | null;
   projects_cache?: unknown;
 };
+
+function hasRuijie(cred: CredentialRow): boolean {
+  return Boolean(cred.app_id?.trim() && cred.secret?.trim());
+}
 
 function toRuijieCreds(cred: CredentialRow): RuijieCredentials {
   return {
@@ -816,6 +926,7 @@ function applyLiveRateLimits(
   const rateLimitedCredentials: RateLimitedCredential[] = [];
 
   for (const cred of creds) {
+    if (!hasRuijie(cred)) continue;
     const status = getRateLimitStatus(toRuijieCreds(cred));
     if (status.limited) {
       rateLimitedCredentials.push({
@@ -885,10 +996,16 @@ async function buildDashboard(
       degraded = true;
     };
 
-    // Flag every credential already in cooldown before any Ruijie call —
+    const omadaMap = await loadOmadaCredentialMap(
+      userId,
+      creds.map((c) => c.id)
+    );
+
+    // Flag every Ruijie credential already in cooldown before any call —
     // a rate limit hit during a previous request must show even if caches
     // would otherwise serve a full healthy payload.
     for (const cred of creds) {
+      if (!hasRuijie(cred)) continue;
       const status = getRateLimitStatus(toRuijieCreds(cred));
       if (status.limited) markLimited(cred, status.retryInSeconds);
     }
@@ -956,6 +1073,10 @@ async function buildDashboard(
     for (const prevD of opts?.prev?.offlineDevices || []) {
       if (prevD.detailsUnavailable) prevUnavailableIds.add(prevD.groupId);
     }
+    const prevOfflineByGroup = new Map<number, number>();
+    for (const prevP of opts?.prev?.projects || []) {
+      prevOfflineByGroup.set(prevP.groupId, prevP.offlineCount);
+    }
 
     // Read persisted `projects_cache` (from Settings → Sync devices) when
     // available so cold instances skip 5 live `/group/single/tree` calls.
@@ -977,6 +1098,7 @@ async function buildDashboard(
     const ownedGroupIds = new Set<number>();
     for (const cred of creds) {
       if (quotaHit) break;
+      if (!hasRuijie(cred)) continue;
       const credentials = toRuijieCreds(cred);
       if (getRateLimitStatus(credentials).limited) continue;
       const pc = !opts?.forceGeo ? parsedCacheByCred.get(cred.id) : null;
@@ -1018,6 +1140,7 @@ async function buildDashboard(
     const fleetByCred = new Map<string, RuijieDevice[]>();
     for (const cred of creds) {
       if (quotaHit) break;
+      if (!hasRuijie(cred)) continue;
       const credentials = toRuijieCreds(cred);
       if (getRateLimitStatus(credentials).limited) continue;
       const pc = !opts?.forceGeo ? parsedCacheByCred.get(cred.id) : null;
@@ -1029,10 +1152,15 @@ async function buildDashboard(
             : undefined;
       let fleet: RuijieDevice[] = [];
       try {
-        fleet = await getFleetDevices(credentials, {
+        const rawFleet = await getFleetDevices(credentials, {
           rootGroupId,
           force: opts?.forceLiveStatus,
         });
+        fleet = rawFleet.map((d) => ({
+          ...d,
+          lastOnline: normalizeEpochMs(d.lastOnline),
+          createTime: normalizeEpochMs(d.createTime),
+        }));
       } catch (e) {
         if (isRateLimitError(e)) {
           const st = getRateLimitStatus(credentials);
@@ -1068,25 +1196,20 @@ async function buildDashboard(
     const loadWarnLogsForGroup = async (
       groupId: number,
       offlineCount: number,
-      preferCredId?: string
+      preferCredId?: string,
+      forceRefresh?: boolean
     ): Promise<RuijieWarnLog[]> => {
       const hit = warnLogsByGroup.get(groupId);
+      const offlineCountChanged = Boolean(hit && hit.offlineCount !== offlineCount);
       if (
+        !forceRefresh &&
         hit &&
-        hit.offlineCount === offlineCount &&
+        !offlineCountChanged &&
         Date.now() - hit.fetchedAt < WARN_LOG_MAX_AGE_MS
       ) {
         return hit.rows;
       }
 
-      // Only the receiving credential is expected to answer for a shared
-      // group — if another linked credential owned the group its fleet would
-      // already have answered (fleetByGroup) and we would not be here. The
-      // old "try every credential" loop cost a throttled round-trip per
-      // credential per offline group (~10 groups × 4 creds ≈ 20s on a cold
-      // build), pushing the rebuild past FIRST_BUILD_WAIT_MS so the
-      // dashboard answered empty ("rebuild did not finish"). Call logs show
-      // every credential returning empty for foreign shared groups anyway.
       const ordered = preferCredId
         ? creds.filter((c) => c.id === preferCredId)
         : creds;
@@ -1095,10 +1218,13 @@ async function buildDashboard(
       let answered = false;
       for (const c of ordered) {
         if (quotaHit) break;
+        if (!hasRuijie(c)) continue;
         const credentials = toRuijieCreds(c);
         if (getRateLimitStatus(credentials).limited) continue;
         try {
-          rows = await getWarnLogsForGroup(credentials, groupId);
+          rows = await getWarnLogsForGroup(credentials, groupId, {
+            force: Boolean(forceRefresh || offlineCountChanged),
+          });
           answered = true;
         } catch (e) {
           if (isRateLimitError(e)) {
@@ -1126,6 +1252,7 @@ async function buildDashboard(
 
     for (const cred of creds) {
       if (quotaHit) break;
+      if (!hasRuijie(cred)) continue;
 
       const credentials: RuijieCredentials = toRuijieCreds(cred);
 
@@ -1189,15 +1316,22 @@ async function buildDashboard(
                 }
               }
             }
+            const prevOffline = prevOfflineByGroup.get(rp.groupId);
+            const offlineCountChanged =
+              prevOffline !== undefined && prevOffline !== offlineCount;
             if (
               devices.length === 0 &&
               Date.now() < warnLogDeadline &&
-              (!prevUnavailableIds.has(rp.groupId) || opts?.forceGeo)
+              (!prevUnavailableIds.has(rp.groupId) ||
+                offlineCountChanged ||
+                opts?.forceGeo ||
+                opts?.forceLiveStatus)
             ) {
               const logs = await loadWarnLogsForGroup(
                 rp.groupId,
                 offlineCount,
-                cred.id
+                cred.id,
+                Boolean(opts?.forceLiveStatus || offlineCountChanged)
               );
               devices = warnLogsToDevices(logs, rp.groupId, offlineCount);
               devicesFromWarnLog = devices.length > 0;
@@ -1437,9 +1571,104 @@ async function buildDashboard(
     // are neither flagged nor hidden — their last known projects stay up.
     if (quotaHit && opts?.prev) return opts.prev;
 
-    // Codes 44 can be swallowed by stale-on-error inside cacheFetch —
-    // re-check every credential's cooldown so the banner still appears.
+    // TP-Link Omada Northbound OpenAPI pass (isolated from Ruijie rate limits;
+    // supports projects with Omada only OR Ruijie + Omada together).
     for (const cred of creds) {
+      const omadaCfg = omadaMap.get(cred.id);
+      if (!omadaCfg?.omadaClientId || !omadaCfg?.omadaClientSecret) continue;
+      if (
+        Array.isArray(omadaCfg.selectedOmadaSiteIds) &&
+        omadaCfg.selectedOmadaSiteIds.length === 0
+      ) {
+        continue;
+      }
+
+      try {
+        const inventories = await getOmadaSitesWithDevices(
+          {
+            clientId: omadaCfg.omadaClientId,
+            clientSecret: omadaCfg.omadaClientSecret,
+            baseUrl: omadaCfg.omadaBaseUrl,
+            omadacId: omadaCfg.omadaOmadacId,
+            credentialId: cred.id,
+          },
+          {
+            selectedSiteIds: omadaCfg.selectedOmadaSiteIds,
+            force: Boolean(opts?.forceLiveStatus || opts?.forceGeo),
+          }
+        );
+
+        for (const item of inventories) {
+          let devices = item.devices;
+          if (item.offlineReason) {
+            degraded = true;
+            const prevOmadaProj = opts?.prev?.projects?.find(
+              (p) =>
+                p.credentialId === cred.id &&
+                p.groupId === item.project.groupId
+            );
+            if (prevOmadaProj && prevOmadaProj.devices?.length) {
+              devices = prevOmadaProj.devices;
+            }
+          }
+
+          const prevGeo = prevGeoByGroup.get(item.project.groupId);
+          const lat = item.project.latitude ?? prevGeo?.latitude;
+          const lng = item.project.longitude ?? prevGeo?.longitude;
+
+          const onlineCount = devices.filter(
+            (d) => d.onlineStatus === "ON"
+          ).length;
+          const offlineCount = devices.length - onlineCount;
+
+          allProjects.push({
+            ...item.project,
+            latitude: lat,
+            longitude: lng,
+            credentialId: cred.id,
+            credentialName: cred.name,
+            devices,
+            onlineCount,
+            offlineCount,
+            totalCount: devices.length,
+          });
+
+          for (const device of devices) {
+            if (device.onlineStatus !== "ON") {
+              allOfflineDevices.push({
+                ...device,
+                credentialId: cred.id,
+                credentialName: cred.name,
+              });
+            }
+          }
+        }
+      } catch (e) {
+        console.error("Failed to fetch Omada projects:", e);
+        degraded = true;
+        // Carry over previous Omada rows for this credential on transient error.
+        for (const prevP of opts?.prev?.projects || []) {
+          if (prevP.credentialId === cred.id && prevP.type === "OMADA") {
+            allProjects.push(prevP);
+          }
+        }
+        for (const prevD of opts?.prev?.offlineDevices || []) {
+          if (
+            prevD.credentialId === cred.id &&
+            (opts?.prev?.projects || []).some(
+              (p) => p.groupId === prevD.groupId && p.type === "OMADA"
+            )
+          ) {
+            allOfflineDevices.push(prevD);
+          }
+        }
+      }
+    }
+
+    // Codes 44 can be swallowed by stale-on-error inside cacheFetch —
+    // re-check every Ruijie credential's cooldown so the banner still appears.
+    for (const cred of creds) {
+      if (!hasRuijie(cred)) continue;
       const status = getRateLimitStatus(toRuijieCreds(cred));
       if (status.limited) markLimited(cred, status.retryInSeconds);
     }
@@ -1490,6 +1719,7 @@ async function buildDashboard(
       if (!ownedGroupIds.has(p.groupId)) continue;
       for (const cred of creds) {
         if (Date.now() > lastChanceDeadline) break;
+        if (!hasRuijie(cred)) continue;
         const credentials = toRuijieCreds(cred);
         if (getRateLimitStatus(credentials).limited) continue;
         try {
@@ -1629,10 +1859,11 @@ async function buildDashboard(
       await saveOutageStarts(userId, outageStarts, removedGroupIds, observedAt);
     }
 
-    // Aggregate-only shared rows inherit the site's outage start so the
-    // Offline Devices panel shows offline days / exact time like real rows.
+    // Rows without a vendor-reported lastOnline/lastSeen (shared Ruijie projects
+    // and Omada devices without lastSeen) inherit the durable outage start so
+    // Offline devices shows exact duration matching Offline sites.
     for (const d of allOfflineDevices) {
-      if (!d.detailsUnavailable || d.lastOnline > 0) continue;
+      if (d.lastOnline > 0) continue;
       const owner = allProjects.find((p) => p.groupId === d.groupId);
       if (owner?.oldestOffline) d.lastOnline = owner.oldestOffline;
     }

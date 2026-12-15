@@ -74,6 +74,22 @@ textarea::placeholder {
   display: none;
 }
 
+.map-skin-dark .leaflet-tooltip.map-site-label {
+  color: #f8fafc;
+  text-shadow:
+    0 0 4px #0f172a,
+    0 0 8px #0f172a,
+    0 1px 2px #000000;
+}
+
+.map-tile-light .leaflet-tile-pane {
+  filter: grayscale(0.82) brightness(1.06) contrast(0.92);
+}
+
+.map-tile-dark .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.95) contrast(0.92);
+}
+
 /* High-contrast badge behind Cartrack vehicle names above map markers. */
 .leaflet-tooltip.map-vehicle-label {
   background: rgba(15, 23, 42, 0.92);

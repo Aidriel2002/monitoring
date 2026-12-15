@@ -6,10 +6,98 @@ import type {
   CircleMarker,
   LayerGroup,
   Marker,
+  TileLayer,
 } from "leaflet";
 import "leaflet/dist/leaflet.css";
 
 type LeafletModule = typeof import("leaflet");
+
+export type MapSkinId = "standard" | "light" | "dark" | "satellite" | "terrain";
+
+interface MapSkinDef {
+  id: MapSkinId;
+  label: string;
+  url: string;
+  subdomains?: string;
+  maxZoom: number;
+  darkLabels: boolean;
+  tileClass?: string;
+  attribution: string;
+}
+
+const MAP_SKIN_STORAGE_KEY = "monitoring:mapSkin:v1";
+
+const OSM_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+
+const MAP_SKINS: MapSkinDef[] = [
+  {
+    id: "standard",
+    label: "Standard",
+    url: OSM_URL,
+    maxZoom: 19,
+    darkLabels: false,
+    attribution: "&copy; OpenStreetMap contributors",
+  },
+  {
+    id: "light",
+    label: "Clean Light",
+    url: OSM_URL,
+    maxZoom: 19,
+    darkLabels: false,
+    tileClass: "map-tile-light",
+    attribution: "&copy; OpenStreetMap contributors",
+  },
+  {
+    id: "dark",
+    label: "Dark NOC",
+    url: OSM_URL,
+    maxZoom: 19,
+    darkLabels: true,
+    tileClass: "map-tile-dark",
+    attribution: "&copy; OpenStreetMap contributors",
+  },
+  {
+    id: "satellite",
+    label: "Satellite",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    maxZoom: 19,
+    darkLabels: true,
+    attribution: "Tiles &copy; Esri",
+  },
+  {
+    id: "terrain",
+    label: "Terrain",
+    url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+    subdomains: "abc",
+    maxZoom: 17,
+    darkLabels: false,
+    attribution: "&copy; OpenStreetMap &copy; OpenTopoMap",
+  },
+];
+
+function getMapSkin(id: string): MapSkinDef {
+  return MAP_SKINS.find((s) => s.id === id) || MAP_SKINS[0];
+}
+
+function readStoredSkin(): MapSkinId {
+  try {
+    const raw = window.localStorage.getItem(MAP_SKIN_STORAGE_KEY);
+    if (raw && MAP_SKINS.some((s) => s.id === raw)) {
+      return raw as MapSkinId;
+    }
+  } catch {
+    // storage unavailable
+  }
+  return "standard";
+}
+
+function writeStoredSkin(id: MapSkinId): void {
+  try {
+    window.localStorage.setItem(MAP_SKIN_STORAGE_KEY, id);
+  } catch {
+    // storage unavailable
+  }
+}
 
 export interface MapSite {
   key: string;
@@ -21,10 +109,10 @@ export interface MapSite {
 
 /** Time each site stays in view before sliding to the next one. */
 const TOUR_INTERVAL_MS = 15_000;
-/** Duration of the eased flyTo animation (the "smooth slide"). */
-const FLY_DURATION_S = 2.5;
-/** Building-level zoom when parked on a single site. */
-const SITE_ZOOM = 15;
+/** Duration of the gentle pan transition. */
+const PAN_DURATION_S = 0.9;
+/** Zoom level when parked on a single site (balances street context & low tile churn on Smart TVs). */
+const SITE_ZOOM = 13;
 
 function activeIndex(index: number, length: number): number {
   if (length === 0 || index < 0) return -1;
@@ -42,6 +130,8 @@ export default function DashboardMap({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
+  const tileLayerRef = useRef<TileLayer | null>(null);
+  const tileUrlRef = useRef<string>("");
   const layerRef = useRef<LayerGroup | null>(null);
   const leafletRef = useRef<LeafletModule | null>(null);
   const markersRef = useRef<CircleMarker[]>([]);
@@ -49,13 +139,17 @@ export default function DashboardMap({
   const sitesRef = useRef<MapSite[]>(sites);
   const indexRef = useRef(-1);
   const initializedRef = useRef(false);
-  const nextAtRef = useRef(0); // epoch ms when the tour advances; 0 = not started
   const [ready, setReady] = useState(false);
+  const [skin, setSkin] = useState<MapSkinId>("standard");
+  const skinRef = useRef<MapSkinId>("standard");
   const [index, setIndex] = useState(-1); // -1 = overview until the tour starts
-  const [secondsLeft, setSecondsLeft] = useState(
-    Math.ceil(TOUR_INTERVAL_MS / 1000)
-  );
   const [docVisible, setDocVisible] = useState(true);
+
+  useEffect(() => {
+    const initial = readStoredSkin();
+    skinRef.current = initial;
+    setSkin(initial);
+  }, []);
 
   useEffect(() => {
     const onVis = () => setDocVisible(!document.hidden);
@@ -85,13 +179,22 @@ export default function DashboardMap({
         center: [12.8797, 121.774], // Philippines
         zoom: 6,
         preferCanvas: true, // canvas renderer for 100+ circle markers
+        zoomControl: false,
+        attributionControl: false,
+        zoomAnimation: false,
+        fadeAnimation: false,
+        markerZoomAnimation: false,
       });
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 19,
-        keepBuffer: 1,
+      L.control.zoom({ position: "bottomleft" }).addTo(map);
+      const initialSkin = getMapSkin(skinRef.current);
+      tileUrlRef.current = initialSkin.url;
+      tileLayerRef.current = L.tileLayer(initialSkin.url, {
+        ...(initialSkin.subdomains ? { subdomains: initialSkin.subdomains } : {}),
+        maxZoom: initialSkin.maxZoom,
+        keepBuffer: 0,
         updateWhenIdle: true,
         updateWhenZooming: false,
-        attribution: "&copy; OpenStreetMap contributors",
+        attribution: initialSkin.attribution,
       }).addTo(map);
       layerRef.current = L.layerGroup().addTo(map);
       mapRef.current = map;
@@ -107,14 +210,37 @@ export default function DashboardMap({
       disposed = true;
       observer?.disconnect();
       pulseRef.current?.remove();
+      tileLayerRef.current?.remove();
       mapRef.current?.remove();
       mapRef.current = null;
+      tileLayerRef.current = null;
       layerRef.current = null;
       leafletRef.current = null;
       markersRef.current = [];
       pulseRef.current = null;
     };
   }, []);
+
+  // Swap map tile skin cleanly without resetting zoom, tour, or markers.
+  useEffect(() => {
+    skinRef.current = skin;
+    const L = leafletRef.current;
+    const map = mapRef.current;
+    if (!ready || !L || !map) return;
+
+    const chosen = getMapSkin(skin);
+    if (tileUrlRef.current === chosen.url) return;
+    tileUrlRef.current = chosen.url;
+    tileLayerRef.current?.remove();
+    tileLayerRef.current = L.tileLayer(chosen.url, {
+      ...(chosen.subdomains ? { subdomains: chosen.subdomains } : {}),
+      maxZoom: chosen.maxZoom,
+      keepBuffer: 0,
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      attribution: chosen.attribution,
+    }).addTo(map);
+  }, [skin, ready]);
 
   // Hide permanent labels that would overlap a higher-priority one: the
   // active site first, then the rest in index order. Batches reads before
@@ -215,9 +341,17 @@ export default function DashboardMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map) return;
-    const relayout = () => relayoutLabels();
+    let rafId = 0;
+    const relayout = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        relayoutLabels();
+      });
+    };
     map.on("zoomend moveend resize", relayout);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       map.off("zoomend moveend resize", relayout);
     };
   }, [ready, relayoutLabels]);
@@ -268,21 +402,9 @@ export default function DashboardMap({
   // Tour: advance to the next site every TOUR_INTERVAL_MS while visible.
   useEffect(() => {
     if (!ready || !active || !docVisible || sites.length === 0) return;
-    nextAtRef.current = Date.now() + TOUR_INTERVAL_MS;
     const id = window.setInterval(() => {
-      nextAtRef.current = Date.now() + TOUR_INTERVAL_MS;
       setIndex((i) => (i + 1) % sitesRef.current.length);
     }, TOUR_INTERVAL_MS);
-    return () => window.clearInterval(id);
-  }, [ready, active, docVisible, sites.length]);
-
-  // Countdown ticker for the overlay badge.
-  useEffect(() => {
-    if (!ready || !active || !docVisible || sites.length === 0) return;
-    const id = window.setInterval(() => {
-      const nextAt = nextAtRef.current || Date.now() + TOUR_INTERVAL_MS;
-      setSecondsLeft(Math.max(0, Math.ceil((nextAt - Date.now()) / 1000)));
-    }, 1000);
     return () => window.clearInterval(id);
   }, [ready, active, docVisible, sites.length]);
 
@@ -307,22 +429,31 @@ export default function DashboardMap({
           (s) => [s.latitude, s.longitude] as [number, number]
         );
         if (bounds.length > 1) {
-          mapRef.current?.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
-        } else {
-          mapRef.current?.flyTo(bounds[0], SITE_ZOOM, {
-            duration: FLY_DURATION_S,
+          mapRef.current?.fitBounds(bounds, {
+            padding: [40, 40],
+            maxZoom: 12,
+            animate: false,
           });
+        } else {
+          mapRef.current?.setView(bounds[0], SITE_ZOOM, { animate: false });
         }
       }
       return;
     }
 
     const site = list[activeIndex(index, list.length)];
-    if (!site) return;
-    mapRef.current?.flyTo([site.latitude, site.longitude], SITE_ZOOM, {
-      duration: FLY_DURATION_S,
-      easeLinearity: 0.25,
-    });
+    if (!site || !mapRef.current) return;
+    if (mapRef.current.getZoom() !== SITE_ZOOM) {
+      mapRef.current.setView([site.latitude, site.longitude], SITE_ZOOM, {
+        animate: false,
+      });
+    } else {
+      mapRef.current.panTo([site.latitude, site.longitude], {
+        animate: true,
+        duration: PAN_DURATION_S,
+        easeLinearity: 0.25,
+      });
+    }
   }, [index, ready, active, docVisible, sites.length]);
 
   // Re-highlight when the tour moves to another site.
@@ -339,10 +470,37 @@ export default function DashboardMap({
 
   const activeIdx = activeIndex(index, sites.length);
   const activeSite = activeIdx >= 0 ? sites[activeIdx] : null;
+  const activeSkinDef = getMapSkin(skin);
 
   return (
-    <div className="relative z-0 isolate h-full w-full bg-slate-100">
+    <div
+      className={`relative z-0 isolate h-full w-full ${
+        skin === "dark" ? "bg-slate-900" : "bg-slate-100"
+      } ${activeSkinDef.darkLabels ? "map-skin-dark" : ""} ${
+        activeSkinDef.tileClass || ""
+      }`}
+    >
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
+
+      <div className="map-hud-surface absolute top-2.5 right-2.5 z-[1000] bg-white/95 border border-slate-200 rounded-md px-2 py-1 flex items-center gap-1.5 text-[11px] shadow-2xs">
+        <span className="text-slate-500 font-medium hidden sm:inline">Map</span>
+        <select
+          aria-label="Map skin"
+          value={skin}
+          onChange={(e) => {
+            const next = e.target.value as MapSkinId;
+            setSkin(next);
+            writeStoredSkin(next);
+          }}
+          className="bg-transparent text-slate-800 font-medium text-[11px] focus:outline-none cursor-pointer"
+        >
+          {MAP_SKINS.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.label}
+            </option>
+          ))}
+        </select>
+      </div>
 
       {sites.length === 0 && (
         <div className="absolute inset-0 flex items-center justify-center text-xs font-medium text-slate-500">
@@ -368,12 +526,6 @@ export default function DashboardMap({
             Overview · {sites.length} sites
           </div>
         )
-      )}
-
-      {sites.length > 0 && (
-        <div className="map-hud-surface absolute bottom-2.5 right-2.5 z-[1000] bg-white/95 border border-slate-200 rounded-md px-2.5 py-1 text-[11px] font-mono tabular-nums text-slate-600">
-          Next site in {secondsLeft}s
-        </div>
       )}
     </div>
   );

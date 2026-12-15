@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
+import { diskGet, diskSet } from "@/lib/disk-cache";
 import { getSupabaseServiceRole } from "@/lib/supabase";
 import {
   getAlarmPreset,
@@ -11,6 +13,21 @@ import {
 
 const ALARMS_TABLE = "scheduled_alarms";
 const FALLBACK_TABLE = "geo_cache";
+const ALARMS_CACHE_TTL_MS = 5 * 60_000;
+const ALARMS_MISSING_TABLE_KEY = "scheduled-alarms:missing-table";
+
+function alarmsMemKey(userId: string): string {
+  return `scheduled-alarms:v1:${userId}`;
+}
+
+function cacheAlarms(userId: string, alarms: ScheduledAlarm[]): void {
+  cacheSet(alarmsMemKey(userId), alarms, ALARMS_CACHE_TTL_MS);
+  diskSet(alarmsMemKey(userId), alarms);
+}
+
+function invalidateAlarmsCache(userId: string): void {
+  cacheClear(alarmsMemKey(userId));
+}
 
 function fallbackKey(userId: string): string {
   return `scheduled-alarms:v1:${userId}`;
@@ -116,26 +133,50 @@ async function saveToFallback(
   if (error) {
     throw new Error(`Failed to persist alarms: ${error.message}`);
   }
+  cacheAlarms(userId, sorted);
 }
 
 export async function listScheduledAlarms(
-  userId: string
+  userId: string,
+  options?: { force?: boolean }
 ): Promise<ScheduledAlarm[]> {
-  const sb = getSupabaseServiceRole();
-  const { data, error } = await sb
-    .from(ALARMS_TABLE)
-    .select("*")
-    .eq("user_id", userId)
-    .order("alarm_time", { ascending: true });
+  if (!options?.force) {
+    const mem = cacheGet<ScheduledAlarm[]>(alarmsMemKey(userId));
+    if (mem) return mem;
 
-  if (error) {
-    if (isMissingTableError(error)) {
-      return loadFromFallback(userId);
+    const disk = diskGet<ScheduledAlarm[]>(alarmsMemKey(userId));
+    if (Array.isArray(disk)) {
+      cacheSet(alarmsMemKey(userId), disk, ALARMS_CACHE_TTL_MS);
+      return disk;
     }
-    throw new Error(error.message);
   }
 
-  return sortAlarms(((data || []) as AlarmRow[]).map(rowToAlarm));
+  const sb = getSupabaseServiceRole();
+  const tableMissing =
+    !options?.force && cacheGet<boolean>(ALARMS_MISSING_TABLE_KEY) === true;
+
+  if (!tableMissing) {
+    const { data, error } = await sb
+      .from(ALARMS_TABLE)
+      .select("*")
+      .eq("user_id", userId)
+      .order("alarm_time", { ascending: true });
+
+    if (!error) {
+      const sorted = sortAlarms(((data || []) as AlarmRow[]).map(rowToAlarm));
+      cacheAlarms(userId, sorted);
+      return sorted;
+    }
+
+    if (!isMissingTableError(error)) {
+      throw new Error(error.message);
+    }
+    cacheSet(ALARMS_MISSING_TABLE_KEY, true, 15 * 60_000);
+  }
+
+  const fb = await loadFromFallback(userId);
+  cacheAlarms(userId, fb);
+  return fb;
 }
 
 export interface CreateAlarmInput {
@@ -169,14 +210,16 @@ export async function createScheduledAlarm(
     .single();
 
   if (!error && data) {
+    invalidateAlarmsCache(userId);
     const alarm = rowToAlarm(data as AlarmRow);
-    const alarms = await listScheduledAlarms(userId);
+    const alarms = await listScheduledAlarms(userId, { force: true });
     return { alarm, alarms };
   }
 
   if (!isMissingTableError(error)) {
     throw new Error(error?.message || "Failed to create alarm");
   }
+  cacheSet(ALARMS_MISSING_TABLE_KEY, true, 15 * 60_000);
 
   const existing = await loadFromFallback(userId);
   const alarm: ScheduledAlarm = {
@@ -230,14 +273,16 @@ export async function updateScheduledAlarm(
 
   if (!error) {
     if (!data) return null;
+    invalidateAlarmsCache(userId);
     const alarm = rowToAlarm(data as AlarmRow);
-    const alarms = await listScheduledAlarms(userId);
+    const alarms = await listScheduledAlarms(userId, { force: true });
     return { alarm, alarms };
   }
 
   if (!isMissingTableError(error)) {
     throw new Error(error.message);
   }
+  cacheSet(ALARMS_MISSING_TABLE_KEY, true, 15 * 60_000);
 
   const existing = await loadFromFallback(userId);
   const idx = existing.findIndex((a) => a.id === input.id);
@@ -271,12 +316,14 @@ export async function deleteScheduledAlarm(
     .eq("user_id", userId);
 
   if (!error) {
-    return listScheduledAlarms(userId);
+    invalidateAlarmsCache(userId);
+    return listScheduledAlarms(userId, { force: true });
   }
 
   if (!isMissingTableError(error)) {
     throw new Error(error.message);
   }
+  cacheSet(ALARMS_MISSING_TABLE_KEY, true, 15 * 60_000);
 
   const existing = await loadFromFallback(userId);
   const next = existing.filter((a) => a.id !== id);

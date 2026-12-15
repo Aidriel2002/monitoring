@@ -21,6 +21,10 @@ export async function GET(request: Request) {
         canMarkServiced: auth.access.canMarkServiced,
         canEditVehicles: auth.access.canEditVehicles,
         allowedGroupNames: auth.access.allowedGroupNames,
+        allowedProjectCount:
+          auth.access.role === "monitoring"
+            ? auth.access.allowedProjectIds.length
+            : null,
       },
     });
   } catch {

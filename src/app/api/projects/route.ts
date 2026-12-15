@@ -7,6 +7,8 @@ import {
   isRateLimitError,
   RuijieCredentials,
 } from "@/lib/ruijie";
+import { loadOmadaCredentialMap } from "@/lib/credential-omada-store";
+import { testOmadaConnection } from "@/lib/omada";
 
 export async function GET(request: Request) {
   try {
@@ -20,7 +22,6 @@ export async function GET(request: Request) {
 
     const supabase = getSupabaseServiceRole();
 
-    // Fetch user's credentials
     let query = supabase
       .from("api_credentials")
       .select("*")
@@ -43,7 +44,6 @@ export async function GET(request: Request) {
       );
     }
 
-    // Disabled credentials are never queried — they would only burn quota.
     const activeCreds = (creds || []).filter((c) => c.is_active !== false);
 
     if (activeCreds.length === 0) {
@@ -53,44 +53,90 @@ export async function GET(request: Request) {
       });
     }
 
-    // Fetch projects from all credentials
+    const omadaMap = await loadOmadaCredentialMap(
+      user.id,
+      activeCreds.map((c) => String(c.id))
+    );
+
     const allProjects = [];
     const errors = [];
 
     for (const cred of activeCreds) {
-      const credentials: RuijieCredentials = {
-        appId: cred.app_id,
-        secret: cred.secret,
-        bootstrapToken: cred.bootstrap_token || undefined,
-        baseUrl: cred.base_url || undefined,
-      };
-      try {
-        const projects = await getProjects(credentials);
-        allProjects.push(
-          ...projects.map((p) => ({
-            ...p,
+      const hasRuijie = Boolean(
+        String(cred.app_id || "").trim() && String(cred.secret || "").trim()
+      );
+      if (hasRuijie) {
+        const credentials: RuijieCredentials = {
+          appId: cred.app_id,
+          secret: cred.secret,
+          bootstrapToken: cred.bootstrap_token || undefined,
+          baseUrl: cred.base_url || undefined,
+        };
+        try {
+          const projects = await getProjects(credentials);
+          allProjects.push(
+            ...projects.map((p) => ({
+              ...p,
+              provider: "ruijie" as const,
+              credentialId: cred.id,
+              credentialName: cred.name,
+            }))
+          );
+        } catch (error) {
+          errors.push({
+            provider: "ruijie",
             credentialId: cred.id,
             credentialName: cred.name,
-          }))
-        );
-      } catch (error) {
-        errors.push({
-          credentialId: cred.id,
-          credentialName: cred.name,
-          error: error instanceof Error ? error.message : "Unknown error",
-          rateLimited: isRateLimitError(error),
-          retryInSeconds: getRateLimitStatus(credentials).retryInSeconds,
-        });
+            error: error instanceof Error ? error.message : "Ruijie test failed",
+            rateLimited: isRateLimitError(error),
+            retryInSeconds: getRateLimitStatus(credentials).retryInSeconds,
+          });
+        }
+      }
+
+      const omada = omadaMap.get(String(cred.id));
+      if (omada?.omadaClientId && omada?.omadaClientSecret) {
+        try {
+          const res = await testOmadaConnection({
+            clientId: omada.omadaClientId,
+            clientSecret: omada.omadaClientSecret,
+            baseUrl: omada.omadaBaseUrl,
+            omadacId: omada.omadaOmadacId,
+            credentialId: omada.credentialId,
+          });
+          allProjects.push(
+            ...res.sites.map((s) => ({
+              groupId: s.groupId,
+              name: s.name,
+              type: "OMADA",
+              description: s.orgName,
+              businessType: "OMADA",
+              latitude: s.latitude,
+              longitude: s.longitude,
+              provider: "omada" as const,
+              credentialId: cred.id,
+              credentialName: cred.name,
+            }))
+          );
+        } catch (error) {
+          errors.push({
+            provider: "omada",
+            credentialId: cred.id,
+            credentialName: cred.name,
+            error: error instanceof Error ? error.message : "Omada test failed",
+            rateLimited: false,
+            retryInSeconds: 0,
+          });
+        }
       }
     }
 
-    // For test mode, return after first credential
     if (isTest) {
       if (errors.length > 0 && allProjects.length === 0) {
         const first = errors[0];
         return NextResponse.json(
           {
-            error: first.error,
+            error: errors.map((e) => `${e.provider.toUpperCase()}: ${e.error}`).join(" | "),
             retryInSeconds: first.rateLimited ? first.retryInSeconds : undefined,
           },
           { status: first.rateLimited ? 429 : 400 }

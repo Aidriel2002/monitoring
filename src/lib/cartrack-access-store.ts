@@ -195,46 +195,68 @@ export async function findBranchAccountByUserId(
   userId: string,
   options?: { force?: boolean; adminUserIdHint?: string }
 ): Promise<CartrackBranchAccount | null> {
+  const key = branchLookupMemKey(userId);
   if (!options?.force) {
-    const cached = cacheGet<CartrackBranchAccount | null>(branchLookupMemKey(userId));
-    if (cached !== null && cached !== undefined) return cached;
-  }
-
-  const sb = getSupabaseServiceRole();
-  const { data, error } = await sb
-    .from(ACCOUNTS_TABLE)
-    .select("*")
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (!error) {
-    if (!data) return null;
-    const mapped = mapAccountRow(data as Record<string, unknown>);
-    cacheSet(branchLookupMemKey(userId), mapped, ACCESS_MEMORY_TTL_MS);
-    return mapped;
-  }
-
-  if (isMissingTableError(error)) {
-    if (options?.adminUserIdHint) {
-      const state = await loadCartrackAccessState(options.adminUserIdHint, { force: options.force });
-      const found = state.accounts.find((a) => a.userId === userId) || null;
-      if (found) cacheSet(branchLookupMemKey(userId), found, ACCESS_MEMORY_TTL_MS);
-      return found;
+    const cached = cacheGet<{ account: CartrackBranchAccount | null } | CartrackBranchAccount>(
+      key
+    );
+    if (cached !== undefined) {
+      return cached && typeof cached === "object" && "account" in cached
+        ? cached.account
+        : (cached as CartrackBranchAccount);
     }
-    const { data: fb } = await sb
-      .from(FALLBACK_TABLE)
-      .select("value")
-      .eq("key", branchLookupMemKey(userId))
-      .maybeSingle();
-    if (!fb?.value || typeof fb.value !== "object") return null;
-    const mapped = mapAccountRow(fb.value as Record<string, unknown>);
-    if (!mapped.userId) return null;
-    cacheSet(branchLookupMemKey(userId), mapped, ACCESS_MEMORY_TTL_MS);
-    return mapped;
   }
 
-  console.warn("[cartrack-access-store] branch lookup error:", error.message);
-  return null;
+  const missingTableKey = "cartrack-access:missing-table";
+  const sb = getSupabaseServiceRole();
+  const tableMissing = !options?.force && cacheGet<boolean>(missingTableKey) === true;
+
+  if (!tableMissing) {
+    const { data, error } = await sb
+      .from(ACCOUNTS_TABLE)
+      .select("*")
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (!error) {
+      if (!data) {
+        cacheSet(key, { account: null }, ACCESS_MEMORY_TTL_MS);
+        return null;
+      }
+      const mapped = mapAccountRow(data as Record<string, unknown>);
+      cacheSet(key, { account: mapped }, ACCESS_MEMORY_TTL_MS);
+      return mapped;
+    }
+
+    if (!isMissingTableError(error)) {
+      console.warn("[cartrack-access-store] branch lookup error:", error.message);
+      return null;
+    }
+    cacheSet(missingTableKey, true, 15 * 60_000);
+  }
+
+  if (options?.adminUserIdHint) {
+    const state = await loadCartrackAccessState(options.adminUserIdHint, { force: options.force });
+    const found = state.accounts.find((a) => a.userId === userId) || null;
+    cacheSet(key, { account: found }, ACCESS_MEMORY_TTL_MS);
+    return found;
+  }
+  const { data: fb } = await sb
+    .from(FALLBACK_TABLE)
+    .select("value")
+    .eq("key", key)
+    .maybeSingle();
+  if (!fb?.value || typeof fb.value !== "object") {
+    cacheSet(key, { account: null }, ACCESS_MEMORY_TTL_MS);
+    return null;
+  }
+  const mapped = mapAccountRow(fb.value as Record<string, unknown>);
+  if (!mapped.userId) {
+    cacheSet(key, { account: null }, ACCESS_MEMORY_TTL_MS);
+    return null;
+  }
+  cacheSet(key, { account: mapped }, ACCESS_MEMORY_TTL_MS);
+  return mapped;
 }
 
 export async function upsertVehicleGroup(

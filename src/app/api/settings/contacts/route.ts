@@ -4,6 +4,7 @@ import { requireAdminAccess } from "@/lib/auth-access";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
 import { durableLoad } from "@/lib/dashboard-cache";
 import { parseProjectsCache } from "@/lib/projects-cache";
+import { loadOmadaSitesCache } from "@/lib/credential-omada-store";
 import type { ProjectTreeNode } from "@/lib/ruijie";
 import { normalizePhone } from "@/lib/notify";
 import { inferRegion10Province } from "@/lib/geo";
@@ -169,15 +170,15 @@ export async function GET(request: Request) {
 
     // Credentials + their persisted inventory/tree. Older databases may not
     // have projects_cache (migration_v5) — degrade to names instead of 500.
-    let credRows: Array<{ name: string | null; projects_cache: unknown }> = [];
+    let credRows: Array<{ id: string; name: string | null; projects_cache: unknown }> = [];
     const withCache = await supabase
       .from("api_credentials")
-      .select("name, projects_cache")
+      .select("id, name, projects_cache")
       .eq("user_id", user.id);
     if (withCache.error) {
       const namesOnly = await supabase
         .from("api_credentials")
-        .select("name")
+        .select("id, name")
         .eq("user_id", user.id);
       if (namesOnly.error) {
         return NextResponse.json(
@@ -186,6 +187,7 @@ export async function GET(request: Request) {
         );
       }
       credRows = (namesOnly.data || []).map((r) => ({
+        id: r.id,
         name: r.name,
         projects_cache: null,
       }));
@@ -193,11 +195,29 @@ export async function GET(request: Request) {
       credRows = withCache.data || [];
     }
 
+    const omadaSitesByCred = await loadOmadaSitesCache(
+      credRows.map((c) => c.id)
+    );
+
     // Folder-level "projects" from each credential's group tree — selecting
     // one in the dropdown auto-checks the leaf sites it covers.
     const projectGroups: ProjectGroupDto[] = [];
     for (const cred of credRows) {
       const credName = (cred.name || "").trim() || "Other";
+
+      for (const os of omadaSitesByCred.get(cred.id) || []) {
+        const existing = projectMap.get(os.groupId);
+        if (existing) {
+          if (!existing.credentialName) existing.credentialName = credName;
+          continue;
+        }
+        projectMap.set(os.groupId, {
+          name: os.name,
+          province: inferProvinceFromName(os.name) || os.region || undefined,
+          credentialName: credName,
+        });
+      }
+
       const pc = parseProjectsCache(cred.projects_cache);
       const entries = [
         ...(pc?.projects || []),

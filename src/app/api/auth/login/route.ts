@@ -56,9 +56,9 @@ export async function POST(request: Request) {
     }
 
     const access = await resolveUserAccessInfo(data.user, { force: true });
-    if (access.role === "branch" && !access.isActive) {
+    if (access.role !== "admin" && !access.isActive) {
       return failResponse(
-        "This branch account has been deactivated by an administrator.",
+        "This account has been deactivated by an administrator.",
         403
       );
     }

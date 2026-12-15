@@ -9,6 +9,7 @@ import {
 import { diskGet, diskSet, diskDelete } from "@/lib/disk-cache";
 import { isValidSiteGeo } from "@/lib/geo";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { normalizeEpochMs } from "@/lib/timestamp";
 import { appendFileSync, existsSync } from "node:fs";
 import nodePath from "node:path";
 
@@ -712,7 +713,10 @@ function getDeviceStore(creds: RuijieCredentials): DeviceStore {
 
 function splitDevice(d: RuijieDevice): { meta: DeviceMeta; status: DeviceStatus } {
   const { onlineStatus, lastOnline, ...meta } = d;
-  return { meta, status: { onlineStatus, lastOnline } };
+  return {
+    meta,
+    status: { onlineStatus, lastOnline: normalizeEpochMs(lastOnline) },
+  };
 }
 
 function mergeStore(store: DeviceStore): RuijieDevice[] {
@@ -768,6 +772,7 @@ export function invalidateDeviceStatus(creds: RuijieCredentials): void {
   cacheClear(`fleet-raw:${key}`);
   cacheClear(`received:${key}`);
   cacheClear(`warns:${key}`);
+  cacheClear(`warns:g`);
 }
 
 /**
@@ -1102,41 +1107,47 @@ const WARN_LOG_GROUP_MAX_PAGES = 1; // newest 50 rows are enough for identity/ou
 
 export async function getWarnLogsForGroup(
   creds: RuijieCredentials,
-  groupId: number
+  groupId: number,
+  options?: { force?: boolean }
 ): Promise<RuijieWarnLog[]> {
-  return cacheFetch(
-    `warns:g${groupId}:${credKey(creds)}`,
-    TTL_WARN_MS,
-    async () => {
-      const all: RuijieWarnLog[] = [];
+  const cacheKey = `warns:g${groupId}:${credKey(creds)}`;
+  if (options?.force) {
+    cacheClear(cacheKey);
+  }
+  return cacheFetch(cacheKey, TTL_WARN_MS, async () => {
+    const all: RuijieWarnLog[] = [];
 
-      for (let page = 1; page <= WARN_LOG_GROUP_MAX_PAGES; page++) {
-        const data = await fetchRuijie<{
-          code: number;
-          msg: string;
-          data?: { logList?: RuijieWarnLog[]; totalCount?: number };
-        }>(
-          creds,
-          `/service/api/warn/warnlog?group_id=${groupId}&page=${page}&per_page=${WARN_LOG_PAGE_SIZE}`
-        );
+    for (let page = 1; page <= WARN_LOG_GROUP_MAX_PAGES; page++) {
+      const data = await fetchRuijie<{
+        code: number;
+        msg: string;
+        data?: { logList?: RuijieWarnLog[]; totalCount?: number };
+      }>(
+        creds,
+        `/service/api/warn/warnlog?group_id=${groupId}&page=${page}&per_page=${WARN_LOG_PAGE_SIZE}`
+      );
 
-        if (data.code !== 0) {
-          if (page === 1) {
-            console.error(
-              `Ruijie warnlog error for group ${groupId} (code ${data.code}): ${data.msg}`
-            );
-          }
-          break;
+      if (data.code !== 0) {
+        if (page === 1) {
+          console.error(
+            `Ruijie warnlog error for group ${groupId} (code ${data.code}): ${data.msg}`
+          );
         }
-
-        const list = data.data?.logList || [];
-        all.push(...list);
-
-        const total = data.data?.totalCount ?? 0;
-        if (!list.length || all.length >= total) break;
+        break;
       }
 
-      return all;
+      const list = (data.data?.logList || []).map((row) => ({
+        ...row,
+        createTime: normalizeEpochMs(row.createTime),
+        eliminateTime: normalizeEpochMs(row.eliminateTime),
+        updateTime: normalizeEpochMs(row.updateTime),
+      }));
+      all.push(...list);
+
+      const total = data.data?.totalCount ?? 0;
+      if (!list.length || all.length >= total) break;
     }
-  );
+
+    return all;
+  });
 }

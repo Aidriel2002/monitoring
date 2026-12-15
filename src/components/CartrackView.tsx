@@ -37,7 +37,7 @@ interface CartrackAccessMeta {
   email: string;
 }
 
-const LIVE_POLL_SECONDS = 15;
+const LIVE_POLL_SECONDS = 30;
 
 function getGMT8Time(): string {
   return (
@@ -191,21 +191,18 @@ export default function CartrackView({
 
   useEffect(() => {
     let lastVersion = readCartrackSettingsVersion();
-    let hiddenTicks = 0;
-    void fetchLive(true);
+    void fetchLive(false);
 
     const poll = window.setInterval(() => {
       const curr = readCartrackSettingsVersion();
       const changed = curr !== "" && curr !== lastVersion;
       if (changed) lastVersion = curr;
 
-      // Poll every 15s when visible, or every 60s when in the background to keep the badge fresh.
-      if (!isActiveRef.current && !changed) {
-        hiddenTicks = (hiddenTicks + 1) % 4;
-        if (hiddenTicks !== 0) return;
-      } else {
-        hiddenTicks = 0;
-      }
+      // Only poll live telemetry when Cartrack is the active visible view.
+      const hidden =
+        typeof document !== "undefined" && document.visibilityState === "hidden";
+      if ((!isActiveRef.current || hidden) && !changed) return;
+
       void fetchLive(changed);
     }, LIVE_POLL_SECONDS * 1000);
 
@@ -242,6 +239,14 @@ export default function CartrackView({
       if (bc) bc.close();
     };
   }, [fetchLive]);
+
+  const prevActiveRef = useRef(isActive);
+  useEffect(() => {
+    if (isActive && !prevActiveRef.current) {
+      void fetchLive(false);
+    }
+    prevActiveRef.current = isActive;
+  }, [isActive, fetchLive]);
 
   useEffect(() => {
     const tick = () => {

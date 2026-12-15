@@ -15,6 +15,12 @@ export async function GET(request: NextRequest) {
     if (!auth.ok) return auth.response;
 
     const { user, access } = auth;
+    if (access.role === "monitoring") {
+      return NextResponse.json(
+        { error: "Forbidden: Cartrack access not permitted for this account" },
+        { status: 403 }
+      );
+    }
     const ownerAdminId = access.adminUserId;
 
     // Rate-limit force-refresh per Cartrack tenant so multiple branches share one cooldown.
@@ -25,9 +31,12 @@ export async function GET(request: NextRequest) {
       cacheSet(forceCooldownKey, true, FORCE_COOLDOWN_MS);
     }
 
+    const needsAccessGroups = !isSummary || access.role === "branch";
     const [config, accessState] = await Promise.all([
-      loadCartrackConfig(ownerAdminId, { force }),
-      loadCartrackAccessState(ownerAdminId, { force }),
+      loadCartrackConfig(ownerAdminId),
+      needsAccessGroups
+        ? loadCartrackAccessState(ownerAdminId)
+        : Promise.resolve({ groups: [], accounts: [] }),
     ]);
 
     const groupSummaries =

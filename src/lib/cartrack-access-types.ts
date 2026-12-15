@@ -1,4 +1,4 @@
-export type UserRole = "admin" | "branch";
+export type UserRole = "admin" | "branch" | "monitoring";
 
 export interface CartrackVehicleGroup {
   id: string;
@@ -39,6 +39,7 @@ export interface SessionAccessInfo {
   allowedGroupIds: string[];
   allowedGroupNames: string[];
   allowedVehicleKeys: string[];
+  allowedProjectIds: number[];
 }
 
 export function normalizeVehicleKeyList(raw: unknown): string[] {

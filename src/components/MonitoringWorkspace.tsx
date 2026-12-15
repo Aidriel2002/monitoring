@@ -13,7 +13,13 @@ export default function MonitoringWorkspace() {
     pathname === "/cartrack" || pathname?.startsWith("/cartrack/");
   const isDashboard = !isCartrack;
   const [cartrackBadgeCount, setCartrackBadgeCount] = useState(0);
-  const [role, setRole] = useState<"admin" | "branch" | null>(null);
+  const [role, setRole] = useState<"admin" | "branch" | "monitoring" | null>(
+    null
+  );
+  const [sessionAccountName, setSessionAccountName] = useState<string | null>(
+    null
+  );
+  const [sessionEmail, setSessionEmail] = useState<string>("");
   const [visitedDashboard, setVisitedDashboard] = useState(isDashboard);
   const [visitedCartrack, setVisitedCartrack] = useState(isCartrack);
 
@@ -26,16 +32,32 @@ export default function MonitoringWorkspace() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch("/api/auth/session", { cache: "no-store" });
+        const res = await authFetch("/api/auth/session", { cache: "no-store" });
         if (!res.ok) {
-          if (!cancelled) setRole("admin");
+          if (!cancelled) setRole("monitoring");
           return;
         }
         const data = await res.json();
-        const resolvedRole = data?.user?.role === "branch" ? "branch" : "admin";
-        if (!cancelled) setRole(resolvedRole);
+        const r = data?.user?.role;
+        const resolvedRole =
+          r === "branch"
+            ? "branch"
+            : r === "monitoring"
+              ? "monitoring"
+              : "admin";
+        if (!cancelled) {
+          setRole(resolvedRole);
+          setSessionAccountName(
+            typeof data?.user?.branchName === "string"
+              ? data.user.branchName
+              : null
+          );
+          setSessionEmail(
+            typeof data?.user?.email === "string" ? data.user.email : ""
+          );
+        }
       } catch {
-        if (!cancelled) setRole("admin");
+        if (!cancelled) setRole("monitoring");
       }
     })();
     return () => {
@@ -47,12 +69,14 @@ export default function MonitoringWorkspace() {
     if (role === "branch" && isDashboard) {
       setVisitedCartrack(true);
       router.replace("/cartrack");
+    } else if (role === "monitoring" && isCartrack) {
+      setVisitedDashboard(true);
+      router.replace("/dashboard");
     }
-  }, [role, isDashboard, router]);
+  }, [role, isDashboard, isCartrack, router]);
 
   // While only Monitoring has been opened (e.g. a wall-mounted Smart TV),
-  // fetch only the tiny Cartrack alert count every 2 min instead of mounting
-  // a hidden second Leaflet map and tile cache in TV memory.
+  // fetch only the tiny Cartrack alert count every 2 min for admins.
   useEffect(() => {
     if (visitedCartrack || role !== "admin") return;
     let cancelled = false;
@@ -74,17 +98,22 @@ export default function MonitoringWorkspace() {
     };
 
     void loadSummary();
-    const id = window.setInterval(() => void loadSummary(), 120_000);
+    const id = window.setInterval(() => void loadSummary(), 300_000);
     return () => {
       cancelled = true;
       window.clearInterval(id);
     };
   }, [visitedCartrack, role]);
 
-  const canRenderDashboard = role === "admin" && visitedDashboard;
-  const showDashboard = canRenderDashboard && isDashboard;
-  const canRenderCartrack = visitedCartrack || role === "branch";
-  const showCartrack = isCartrack || role === "branch";
+  const canRenderDashboard =
+    (role === "admin" || role === "monitoring") && visitedDashboard;
+  const showDashboard =
+    canRenderDashboard && (isDashboard || role === "monitoring");
+  const canRenderCartrack =
+    (role === "admin" || role === "branch") &&
+    (visitedCartrack || role === "branch");
+  const showCartrack =
+    canRenderCartrack && (isCartrack || role === "branch");
 
   return (
     <>
@@ -96,6 +125,16 @@ export default function MonitoringWorkspace() {
           <DashboardView
             isActive={showDashboard}
             cartrackBadgeCount={cartrackBadgeCount}
+            initialAccess={
+              role === "monitoring" || role === "admin"
+                ? {
+                    role,
+                    accountName: sessionAccountName,
+                    email: sessionEmail,
+                    allowedProjectCount: null,
+                  }
+                : null
+            }
           />
         </div>
       )}

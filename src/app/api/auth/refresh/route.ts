@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
-import { isSecureRequest } from "@/lib/auth-access";
+import {
+  invalidateAuthTokenCache,
+  isSecureRequest,
+} from "@/lib/auth-access";
 
 function parseCookies(request: Request): Record<string, string> {
   const cookieHeader = request.headers.get("cookie") || "";
@@ -61,6 +64,10 @@ export async function POST(request: Request) {
         { error: "Session refresh failed" },
         { status: 401 }
       );
+    }
+
+    if (cookies["sb-access-token"]) {
+      invalidateAuthTokenCache(cookies["sb-access-token"]);
     }
 
     return setAuthCookies(

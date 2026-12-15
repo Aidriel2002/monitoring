@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
+import { requireAdminAccess } from "@/lib/auth-access";
 
 export async function GET(request: Request) {
+  const auth = await requireAdminAccess(request);
+  if (!auth.ok) return auth.response;
+
   const { searchParams } = new URL(request.url);
   const credentialId = searchParams.get("credentialId");
 
@@ -14,10 +18,15 @@ export async function GET(request: Request) {
     .from("api_credentials")
     .select("*")
     .eq("id", credentialId)
+    .eq("user_id", auth.user.id)
     .single();
 
   if (credError || !cred) {
-    return NextResponse.json({ error: "Credential not found", detail: credError?.message });
+    return NextResponse.json({ error: "Credential not found", detail: credError?.message }, { status: 404 });
+  }
+
+  if (!cred.app_id || !cred.secret) {
+    return NextResponse.json({ error: "Credential has no Ruijie API configured" }, { status: 400 });
   }
 
   const baseUrl = cred.base_url || "https://cloud-as.ruijienetworks.com";

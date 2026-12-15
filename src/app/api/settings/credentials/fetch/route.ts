@@ -10,6 +10,12 @@ import {
   RuijieCredentials,
 } from "@/lib/ruijie";
 import { mapSharedProjects, ProjectsCache } from "@/lib/projects-cache";
+import { loadOmadaCredentialMap } from "@/lib/credential-omada-store";
+import {
+  getOmadaSitesWithDevices,
+  invalidateOmadaCredentialCaches,
+  OmadaCredentials,
+} from "@/lib/omada";
 import { cacheClear } from "@/lib/cache";
 import { durableMarkStale } from "@/lib/dashboard-cache";
 import { broadcastDashboardUpdate } from "@/lib/realtime";
@@ -18,9 +24,8 @@ import { broadcastDashboardUpdate } from "@/lib/realtime";
  * POST /api/settings/credentials/fetch
  * Body: { credentialId }
  *
- * Full inventory refresh for one credential: site tree, device membership,
- * meta, and received projects. Also drops the user's dashboard cache so the
- * next dashboard load shows new devices/sites.
+ * Full inventory refresh for one project credential (Ruijie, TP-Link Omada,
+ * or both): site tree/list, device membership, meta, and shared projects.
  */
 export async function POST(request: NextRequest) {
   let credentials: RuijieCredentials | undefined;
@@ -59,54 +64,100 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    credentials = {
-      appId: cred.app_id,
-      secret: cred.secret,
-      bootstrapToken: cred.bootstrap_token || undefined,
-      baseUrl: cred.base_url || undefined,
-    };
+    const hasRuijie = Boolean(
+      String(cred.app_id || "").trim() && String(cred.secret || "").trim()
+    );
+    const omadaMap = await loadOmadaCredentialMap(user.id, [credentialId]);
+    const omadaCfg = omadaMap.get(credentialId);
+    const hasOmada = Boolean(
+      omadaCfg?.omadaClientId && omadaCfg?.omadaClientSecret
+    );
 
-    const result = await refreshCredentialInventory(credentials);
-
-    try {
-      const { tree, flat } = await fetchProjectTree(credentials);
-      const received = await getReceivedProjects(credentials).catch(
-        () => null
-      );
-      const built: ProjectsCache = {
-        fetchedAt: Date.now(),
-        projects: flat.map((p) => ({
-          groupId: p.groupId,
-          name: p.name,
-          type: p.type,
-          description: p.description,
-          latitude: p.latitude,
-          longitude: p.longitude,
-        })),
-        tree,
-        sharedProjects: received ? mapSharedProjects(received) : [],
-      };
-      const { error: cacheError } = await supabase
-        .from("api_credentials")
-        .update({ projects_cache: built })
-        .eq("id", credentialId)
-        .eq("user_id", user.id);
-      if (cacheError) {
-        console.warn("projects_cache save failed:", cacheError.message);
-      }
-    } catch (e) {
-      console.warn(
-        "projects_cache save failed:",
-        e instanceof Error ? e.message : e
+    if (!hasRuijie && !hasOmada) {
+      return NextResponse.json(
+        { error: "No Ruijie or TP-Link Omada API credentials configured." },
+        { status: 400 }
       );
     }
 
-    // New inventory — drop the per-instance cache so the next dashboard load
-    // rebuilds from it. The durable Supabase copy is deliberately KEPT: it is
-    // the last-resort answer when that rebuild fails (e.g. the Ruijie daily
-    // quota is exhausted right after this sync burned calls on it). Deleting
-    // it here is what left the dashboard with nothing after a failed rebuild —
-    // the rebuild overwrites it on success anyway (durableSave in runRebuild).
+    let totalProjects = 0;
+    let totalDevices = 0;
+    let receivedCount = 0;
+    let ruijieResult:
+      | { projectCount: number; deviceCount: number; receivedCount: number }
+      | undefined;
+    let omadaResult: { projectCount: number; deviceCount: number } | undefined;
+
+    if (hasRuijie) {
+      credentials = {
+        appId: cred.app_id,
+        secret: cred.secret,
+        bootstrapToken: cred.bootstrap_token || undefined,
+        baseUrl: cred.base_url || undefined,
+      };
+
+      const res = await refreshCredentialInventory(credentials);
+      ruijieResult = res;
+      totalProjects += res.projectCount;
+      totalDevices += res.deviceCount;
+      receivedCount += res.receivedCount;
+
+      try {
+        const { tree, flat } = await fetchProjectTree(credentials);
+        const received = await getReceivedProjects(credentials).catch(
+          () => null
+        );
+        const built: ProjectsCache = {
+          fetchedAt: Date.now(),
+          projects: flat.map((p) => ({
+            groupId: p.groupId,
+            name: p.name,
+            type: p.type,
+            description: p.description,
+            latitude: p.latitude,
+            longitude: p.longitude,
+          })),
+          tree,
+          sharedProjects: received ? mapSharedProjects(received) : [],
+        };
+        const { error: cacheError } = await supabase
+          .from("api_credentials")
+          .update({ projects_cache: built })
+          .eq("id", credentialId)
+          .eq("user_id", user.id);
+        if (cacheError) {
+          console.warn("projects_cache save failed:", cacheError.message);
+        }
+      } catch (e) {
+        console.warn(
+          "projects_cache save failed:",
+          e instanceof Error ? e.message : e
+        );
+      }
+    }
+
+    if (hasOmada && omadaCfg) {
+      const omadaCreds: OmadaCredentials = {
+        clientId: omadaCfg.omadaClientId,
+        clientSecret: omadaCfg.omadaClientSecret,
+        baseUrl: omadaCfg.omadaBaseUrl,
+        omadacId: omadaCfg.omadaOmadacId,
+        credentialId,
+      };
+      invalidateOmadaCredentialCaches(omadaCreds);
+      const inventories = await getOmadaSitesWithDevices(omadaCreds, {
+        selectedSiteIds: omadaCfg.selectedOmadaSiteIds,
+        force: true,
+      });
+      const devCount = inventories.reduce(
+        (sum, item) => sum + item.devices.length,
+        0
+      );
+      omadaResult = { projectCount: inventories.length, deviceCount: devCount };
+      totalProjects += inventories.length;
+      totalDevices += devCount;
+    }
+
     cacheClear(`dashboard:${user.id}`);
     cacheClear(`contacts:v1:${user.id}`);
     await durableMarkStale(user.id);
@@ -115,12 +166,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       credentialId,
-      ...result,
+      projectCount: totalProjects,
+      deviceCount: totalDevices,
+      receivedCount,
+      ruijie: ruijieResult,
+      omada: omadaResult,
     });
   } catch (error) {
-    // A quota/rate-limit hit is not a server error — surface it as 429 with
-    // the remaining cooldown so the UI can show "API limit reached" and time
-    // the retry instead of guessing from a generic 500 message.
     if (isRateLimitError(error)) {
       const status = credentials ? getRateLimitStatus(credentials) : null;
       return NextResponse.json(

@@ -9,6 +9,7 @@ import ToastContainer, { ToastItem } from "@/components/Toast";
 import ContactDetails from "@/components/ContactDetails";
 import AlarmSettings from "@/components/AlarmSettings";
 import CartrackSettings from "@/components/CartrackSettings";
+import MonitoringAccessManager from "@/components/MonitoringAccessManager";
 
 interface Credential {
   id: string;
@@ -19,9 +20,32 @@ interface Credential {
   created_at: string;
   selected_group_ids: number[] | null;
   selected_received_group_ids: number[] | null;
+  has_ruijie?: boolean;
+  has_omada?: boolean;
+  omada_client_id?: string;
+  omada_base_url?: string;
+  omada_omadac_id?: string;
+  selected_omada_site_ids?: string[] | null;
   /** Epoch ms until which Ruijie is rate-limiting this credential (0 = none). */
   rate_limited_until?: number;
 }
+
+interface OmadaSiteItem {
+  siteKey: string;
+  siteId: string;
+  omadacId: string;
+  orgName?: string;
+  name: string;
+  region?: string;
+  groupId: number;
+}
+
+const DEFAULT_OMADA_URL = "https://aps1-omada-northbound.tplinkcloud.com";
+const OMADA_URL_PRESETS = [
+  { label: "Asia-Pacific (aps1)", url: "https://aps1-omada-northbound.tplinkcloud.com" },
+  { label: "North America (use1)", url: "https://use1-omada-northbound.tplinkcloud.com" },
+  { label: "Europe (euw1)", url: "https://euw1-omada-northbound.tplinkcloud.com" },
+];
 
 interface Project {
   groupId: number;
@@ -182,12 +206,19 @@ export default function SettingsPage() {
   const [credentials, setCredentials] = useState<Credential[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const [editingCredId, setEditingCredId] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     name: "",
     appId: "",
     secret: "",
     bootstrapToken: "",
     baseUrl: "",
+    omadaClientId: "",
+    omadaClientSecret: "",
+    omadaBaseUrl: DEFAULT_OMADA_URL,
+    omadaOmadacId: "",
+    clearRuijie: false,
+    clearOmada: false,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -215,12 +246,14 @@ export default function SettingsPage() {
   const [selectedIds, setSelectedIds] = useState<Record<string, number[] | null>>({});
   const [sharedProjects, setSharedProjects] = useState<Record<string, SharedProject[]>>({});
   const [selectedSharedIds, setSelectedSharedIds] = useState<Record<string, number[] | null>>({});
+  const [omadaSites, setOmadaSites] = useState<Record<string, OmadaSiteItem[]>>({});
+  const [selectedOmadaIds, setSelectedOmadaIds] = useState<Record<string, string[] | null>>({});
   const [loadingProjects, setLoadingProjects] = useState<string | null>(null);
   const [savingProjects, setSavingProjects] = useState<string | null>(null);
   const [projectsError, setProjectsError] = useState<Record<string, string>>({});
   const [authExpired, setAuthExpired] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "credentials" | "contacts" | "alarms" | "cartrack"
+    "credentials" | "contacts" | "alarms" | "cartrack" | "monitoring-access"
   >("credentials");
 
   const router = useRouter();
@@ -231,7 +264,8 @@ export default function SettingsPage() {
       param === "credentials" ||
       param === "contacts" ||
       param === "alarms" ||
-      param === "cartrack"
+      param === "cartrack" ||
+      param === "monitoring-access"
     ) {
       setActiveTab(param);
     }
@@ -319,7 +353,11 @@ export default function SettingsPage() {
     try {
       const response = await authFetch("/api/settings/credentials");
       if (response.status === 403) {
-        router.replace("/cartrack");
+        const sRes = await fetch("/api/auth/session", { cache: "no-store" });
+        const sData = await sRes.json().catch(() => null);
+        router.replace(
+          sData?.user?.role === "monitoring" ? "/dashboard" : "/cartrack"
+        );
         return;
       }
       if (response.status === 401) {
@@ -342,12 +380,15 @@ export default function SettingsPage() {
       // Initialize selected IDs from DB
       const initialSelected: Record<string, number[] | null> = {};
       const initialShared: Record<string, number[] | null> = {};
+      const initialOmada: Record<string, string[] | null> = {};
       for (const cred of data.credentials || []) {
         initialSelected[cred.id] = cred.selected_group_ids;
         initialShared[cred.id] = cred.selected_received_group_ids;
+        initialOmada[cred.id] = cred.selected_omada_site_ids ?? null;
       }
       setSelectedIds(initialSelected);
       setSelectedSharedIds(initialShared);
+      setSelectedOmadaIds(initialOmada);
     } catch (error) {
       console.error("Error fetching credentials:", error);
     } finally {
@@ -355,25 +396,154 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleAdd(e: React.FormEvent) {
+  function resetCredentialForm() {
+    setFormData({
+      name: "",
+      appId: "",
+      secret: "",
+      bootstrapToken: "",
+      baseUrl: "",
+      omadaClientId: "",
+      omadaClientSecret: "",
+      omadaBaseUrl: DEFAULT_OMADA_URL,
+      omadaOmadacId: "",
+      clearRuijie: false,
+      clearOmada: false,
+    });
+  }
+
+  function openAddForm() {
+    setEditingCredId(null);
+    setError("");
+    resetCredentialForm();
+    setShowForm(true);
+  }
+
+  function openEditForm(cred: Credential) {
+    setEditingCredId(cred.id);
+    setError("");
+    setFormData({
+      name: cred.name,
+      appId: cred.app_id || "",
+      secret: "",
+      bootstrapToken: "",
+      baseUrl: cred.base_url || "",
+      omadaClientId: cred.omada_client_id || "",
+      omadaClientSecret: "",
+      omadaBaseUrl: cred.omada_base_url || DEFAULT_OMADA_URL,
+      omadaOmadacId: cred.omada_omadac_id || "",
+      clearRuijie: false,
+      clearOmada: false,
+    });
+    setShowForm(true);
+  }
+
+  async function handleSaveCredential(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     setSaving(true);
 
     try {
+      const editingCred = editingCredId
+        ? credentials.find((c) => c.id === editingCredId)
+        : null;
+      const hadRuijie = Boolean(
+        editingCred?.has_ruijie || (editingCred?.app_id && editingCred.app_id.trim())
+      );
+      const hadOmada = Boolean(
+        editingCred?.has_omada || editingCred?.omada_client_id
+      );
+
+      const name = formData.name.trim();
+      const appId = formData.clearRuijie ? "" : formData.appId.trim();
+      const secret = formData.clearRuijie ? "" : formData.secret.trim();
+      const omadaClientId = formData.clearOmada
+        ? ""
+        : formData.omadaClientId.trim();
+      const omadaClientSecret = formData.clearOmada
+        ? ""
+        : formData.omadaClientSecret.trim();
+
+      if (!name) {
+        setError("Project Name is required.");
+        return;
+      }
+
+      if (!editingCredId) {
+        if (Boolean(appId) !== Boolean(secret)) {
+          setError(
+            "For Ruijie API, provide both App ID and Secret (or leave both empty if using Omada only)."
+          );
+          return;
+        }
+        if (Boolean(omadaClientId) !== Boolean(omadaClientSecret)) {
+          setError(
+            "For TP-Link Omada API, provide both Client ID and Client Secret (or leave both empty if using Ruijie only)."
+          );
+          return;
+        }
+        if (!(appId && secret) && !(omadaClientId && omadaClientSecret)) {
+          setError(
+            "Configure at least one API: Ruijie Cloud API or TP-Link Omada Open API."
+          );
+          return;
+        }
+      } else {
+        const willHaveRuijie =
+          !formData.clearRuijie &&
+          Boolean(appId) &&
+          (Boolean(secret) || hadRuijie);
+        const willHaveOmada =
+          !formData.clearOmada &&
+          Boolean(omadaClientId) &&
+          (Boolean(omadaClientSecret) || hadOmada);
+
+        if (!formData.clearRuijie && appId && !secret && !hadRuijie) {
+          setError("Enter a Ruijie App Secret to enable Ruijie API.");
+          return;
+        }
+        if (!formData.clearRuijie && !appId && secret) {
+          setError("Enter a Ruijie App ID together with the App Secret.");
+          return;
+        }
+        if (
+          !formData.clearOmada &&
+          omadaClientId &&
+          !omadaClientSecret &&
+          !hadOmada
+        ) {
+          setError("Enter an Omada Client Secret to enable TP-Link Omada API.");
+          return;
+        }
+        if (!formData.clearOmada && !omadaClientId && omadaClientSecret) {
+          setError("Enter an Omada Client ID together with the Client Secret.");
+          return;
+        }
+        if (!willHaveRuijie && !willHaveOmada) {
+          setError(
+            "Project must keep at least one API configured (Ruijie or TP-Link Omada)."
+          );
+          return;
+        }
+      }
+
+      const payload = editingCredId
+        ? { id: editingCredId, ...formData }
+        : formData;
       const response = await authFetch("/api/settings/credentials", {
-        method: "POST",
+        method: editingCredId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData),
+        body: JSON.stringify(payload),
       });
 
       const data = await response.json();
       if (!response.ok) {
-        setError(data.error || "Failed to add credential");
+        setError(data.error || "Failed to save credential");
         return;
       }
 
-      setFormData({ name: "", appId: "", secret: "", bootstrapToken: "", baseUrl: "" });
+      resetCredentialForm();
+      setEditingCredId(null);
       setShowForm(false);
       fetchCredentials();
     } catch {
@@ -487,10 +657,12 @@ export default function SettingsPage() {
       });
       const data = await response.json();
       if (response.ok && data.ok) {
+        const syncedProjects = data.projects ?? data.projectCount ?? 0;
+        const syncedDevices = data.devices ?? data.deviceCount ?? 0;
         updateToast(
           toastId,
           "success",
-          `Synced ${data.projectCount} project(s), ${data.deviceCount} device(s)${data.receivedCount ? `, ${data.receivedCount} shared` : ""}`
+          `Synced ${syncedProjects} project(s), ${syncedDevices} device(s)${data.receivedCount ? `, ${data.receivedCount} shared` : ""}`
         );
         // Force Projects modal to reload on next open
         setAvailableProjects((prev) => {
@@ -504,6 +676,11 @@ export default function SettingsPage() {
           return next;
         });
         setSharedProjects((prev) => {
+          const next = { ...prev };
+          delete next[cred.id];
+          return next;
+        });
+        setOmadaSites((prev) => {
           const next = { ...prev };
           delete next[cred.id];
           return next;
@@ -551,7 +728,12 @@ export default function SettingsPage() {
 
     setProjectsModalCredId(credId);
     setProjectsError((prev) => ({ ...prev, [credId]: "" }));
-    if (availableProjects[credId] && projectTrees[credId] && sharedProjects[credId]) {
+    if (
+      availableProjects[credId] &&
+      projectTrees[credId] &&
+      sharedProjects[credId] &&
+      omadaSites[credId]
+    ) {
       // Re-normalize against the cached tree when reopening.
       const tree = projectTrees[credId];
       setSelectedIds((prev) => ({
@@ -596,6 +778,18 @@ export default function SettingsPage() {
         setSelectedSharedIds((prev) => ({
           ...prev,
           [credId]: savedShared,
+        }));
+        setOmadaSites((prev) => ({
+          ...prev,
+          [credId]: (data.omadaSites || []) as OmadaSiteItem[],
+        }));
+        const savedOmada: string[] | null =
+          data.selectedOmadaSiteIds === undefined
+            ? null
+            : (data.selectedOmadaSiteIds as string[] | null);
+        setSelectedOmadaIds((prev) => ({
+          ...prev,
+          [credId]: savedOmada,
         }));
       } else {
         setProjectsError((prev) => ({ ...prev, [credId]: data.error || "Failed to load projects" }));
@@ -685,13 +879,54 @@ export default function SettingsPage() {
     return `${sel.length} of ${list.length} shared selected`;
   }
 
+  function toggleOmadaSite(credId: string, siteKey: string) {
+    const list = omadaSites[credId] || [];
+    const allKeys = list.map((s) => s.siteKey);
+    setSelectedOmadaIds((prev) => {
+      const current = prev[credId] ?? null;
+      if (current === null) {
+        return { ...prev, [credId]: allKeys.filter((k) => k !== siteKey) };
+      }
+      if (current.includes(siteKey)) {
+        return { ...prev, [credId]: current.filter((k) => k !== siteKey) };
+      }
+      const next = [...current, siteKey];
+      return { ...prev, [credId]: next.length >= allKeys.length ? null : next };
+    });
+  }
+
+  function selectAllOmada(credId: string) {
+    setSelectedOmadaIds((prev) => ({ ...prev, [credId]: null }));
+  }
+
+  function deselectAllOmada(credId: string) {
+    setSelectedOmadaIds((prev) => ({ ...prev, [credId]: [] }));
+  }
+
+  function isOmadaSelected(credId: string, siteKey: string): boolean {
+    const sel = selectedOmadaIds[credId];
+    if (sel === null || sel === undefined) return true;
+    return sel.includes(siteKey);
+  }
+
+  function getOmadaSelectionLabel(credId: string): string {
+    const list = omadaSites[credId] || [];
+    const sel = selectedOmadaIds[credId];
+    if (sel === null || sel === undefined) return "All Omada sites selected";
+    if (sel.length === 0) return "No Omada sites selected";
+    return `${sel.length} of ${list.length} Omada site(s) selected`;
+  }
+
   async function saveProjectSelection(credId: string) {
     setSavingProjects(credId);
     try {
+      const cred = credentials.find((c) => c.id === credId);
+      const hasRuijie = Boolean(cred?.has_ruijie || (cred?.app_id && cred.app_id.trim()));
       const tree = projectTrees[credId] || [];
       const raw = selectedIds[credId] ?? null;
       const selectedGroupIds = expandToLeafSelection(tree, raw);
       const selectedReceived = selectedSharedIds[credId] ?? null;
+      const selectedOmada = selectedOmadaIds[credId] ?? null;
       const response = await authFetch(
         "/api/settings/credentials/projects",
         {
@@ -699,8 +934,13 @@ export default function SettingsPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             credentialId: credId,
-            selectedGroupIds,
-            selectedReceivedGroupIds: selectedReceived,
+            ...(hasRuijie
+              ? {
+                  selectedGroupIds,
+                  selectedReceivedGroupIds: selectedReceived,
+                }
+              : {}),
+            selectedOmadaSiteIds: selectedOmada,
           }),
         }
       );
@@ -715,18 +955,39 @@ export default function SettingsPage() {
   }
 
   function getSelectionLabel(credId: string) {
-    const tree = projectTrees[credId];
-    const raw = selectedIds[credId];
-    if (raw === null || raw === undefined) return "All projects";
-    if (tree) {
-      const expanded = expandToLeafSelection(tree, raw);
-      if (expanded === null) return "All projects";
-      if (expanded.length === 0) return "No projects selected";
-      const leafCount = collectLeafIds(tree).length;
-      return `${expanded.length} of ${leafCount} project(s) selected`;
+    const cred = credentials.find((c) => c.id === credId);
+    const hasRuijie = Boolean(cred?.has_ruijie || (cred?.app_id && cred.app_id.trim()));
+    const hasOmada = Boolean(cred?.has_omada || cred?.omada_client_id);
+
+    const parts: string[] = [];
+    if (hasRuijie) {
+      const tree = projectTrees[credId];
+      const raw = selectedIds[credId];
+      if (raw === null || raw === undefined) {
+        parts.push("Ruijie: All");
+      } else if (tree) {
+        const expanded = expandToLeafSelection(tree, raw);
+        if (expanded === null) parts.push("Ruijie: All");
+        else if (expanded.length === 0) parts.push("Ruijie: None");
+        else parts.push(`Ruijie: ${expanded.length} of ${collectLeafIds(tree).length}`);
+      } else if (raw.length === 0) {
+        parts.push("Ruijie: None");
+      } else {
+        parts.push(`Ruijie: ${raw.length}`);
+      }
     }
-    if (raw.length === 0) return "No projects selected";
-    return `${raw.length} project(s) selected`;
+    if (hasOmada) {
+      const omadaSel = selectedOmadaIds[credId] ?? cred?.selected_omada_site_ids;
+      if (omadaSel === null || omadaSel === undefined) {
+        parts.push("Omada: All");
+      } else if (omadaSel.length === 0) {
+        parts.push("Omada: None");
+      } else {
+        parts.push(`Omada: ${omadaSel.length} site(s)`);
+      }
+    }
+    if (parts.length > 0) return parts.join(" · ");
+    return "All projects";
   }
 
   const projectsCred = projectsModalCredId
@@ -770,6 +1031,7 @@ export default function SettingsPage() {
           {(
             [
               ["credentials", "API Credentials"],
+              ["monitoring-access", "Monitoring Access"],
               ["contacts", "Contact Details"],
               ["alarms", "Alarm Schedules"],
               ["cartrack", "Cartrack"],
@@ -789,6 +1051,7 @@ export default function SettingsPage() {
           ))}
         </div>
 
+        {activeTab === "monitoring-access" && <MonitoringAccessManager />}
         {activeTab === "contacts" && <ContactDetails />}
         {activeTab === "alarms" && <AlarmSettings />}
         {activeTab === "cartrack" && <CartrackSettings />}
@@ -799,7 +1062,7 @@ export default function SettingsPage() {
             <h2 className="text-xl font-semibold text-gray-900">
               API Credentials ({credentials.length})
             </h2>
-            <button onClick={() => setShowForm(true)} className="px-4 py-2 text-sm font-medium text-emerald-600 bg-transparent border border-emerald-600 rounded-md hover:bg-emerald-50">
+            <button onClick={openAddForm} className="px-4 py-2 text-sm font-medium text-emerald-600 bg-transparent border border-emerald-600 rounded-md hover:bg-emerald-50">
               Add Credential
             </button>
           </div>
@@ -809,32 +1072,57 @@ export default function SettingsPage() {
               <div className="p-6 text-center text-gray-500">Loading...</div>
             ) : credentials.length === 0 ? (
               <div className="p-6 text-center text-gray-500">
-                No credentials configured. Add your first Ruijie API credential.
+                No credentials configured. Add your first Ruijie or TP-Link Omada API credential.
               </div>
             ) : (
-              credentials.map((cred) => (
+              credentials.map((cred) => {
+                const hasRuijie = Boolean(
+                  cred.has_ruijie || (cred.app_id && cred.app_id.trim())
+                );
+                const hasOmada = Boolean(
+                  cred.has_omada || cred.omada_client_id
+                );
+                return (
                 <div key={cred.id} className="p-4">
                   <div className="flex items-center justify-between">
                     <div>
-                      <h3 className="font-medium text-gray-900">
-                        {cred.name}
+                      <h3 className="font-medium text-gray-900 flex flex-wrap items-center gap-2">
+                        <span>{cred.name}</span>
+                        {hasRuijie && (
+                          <span className="text-[11px] font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5">
+                            Ruijie
+                          </span>
+                        )}
+                        {hasOmada && (
+                          <span className="text-[11px] font-semibold text-teal-700 bg-teal-50 border border-teal-200 rounded px-1.5 py-0.5">
+                            Omada
+                          </span>
+                        )}
                         {!cred.is_active && (
-                          <span className="ml-2 align-middle text-xs font-medium text-white bg-gray-500 rounded px-1.5 py-0.5">
+                          <span className="text-xs font-medium text-white bg-gray-500 rounded px-1.5 py-0.5">
                             Disabled
                           </span>
                         )}
                         {rateLimitedSec(cred.id) > 0 && (
                           <span
-                            className="ml-2 align-middle text-xs font-medium text-white bg-amber-500 rounded px-1.5 py-0.5"
+                            className="text-xs font-medium text-white bg-amber-500 rounded px-1.5 py-0.5"
                             title="Ruijie API rate limit / quota reached for this credential — wait for the countdown before syncing or testing"
                           >
                             API limit reached ({rateLimitedSec(cred.id)}s)
                           </span>
                         )}
                       </h3>
-                      <p className="text-sm text-gray-500">
-                        App ID: {cred.app_id} | URL: {cred.base_url}
-                      </p>
+                      {hasRuijie && (
+                        <p className="text-sm text-gray-500">
+                          Ruijie App ID: {cred.app_id} | URL: {cred.base_url || "https://cloud-as.ruijienetworks.com"}
+                        </p>
+                      )}
+                      {hasOmada && (
+                        <p className="text-sm text-gray-500">
+                          Omada Client ID: {cred.omada_client_id} | URL: {cred.omada_base_url || DEFAULT_OMADA_URL}
+                          {cred.omada_omadac_id ? ` | Controller: ${cred.omada_omadac_id}` : ""}
+                        </p>
+                      )}
                       <p className="text-xs text-gray-400 mt-1 font-mono">
                         ID: {cred.id}
                       </p>
@@ -851,8 +1139,8 @@ export default function SettingsPage() {
                         disabled={togglingCred === cred.id}
                         title={
                           cred.is_active
-                            ? "Stop this credential from calling the Ruijie API"
-                            : "Let this credential call the Ruijie API again"
+                            ? "Stop this credential from calling configured APIs"
+                            : "Let this credential call configured APIs again"
                         }
                         className={`px-3 py-1 text-sm font-medium text-white rounded disabled:opacity-50 ${
                           cred.is_active
@@ -881,6 +1169,16 @@ export default function SettingsPage() {
                           role="menu"
                           className="absolute right-0 top-full mt-2 w-48 bg-white border border-gray-200 rounded-md shadow-lg z-20 p-1 space-y-1"
                         >
+                          <button
+                            role="menuitem"
+                            onClick={() => {
+                              setManagingCredId(null);
+                              openEditForm(cred);
+                            }}
+                            className="w-full text-left px-4 py-2 text-sm text-gray-700 bg-transparent rounded hover:bg-gray-100 font-medium"
+                          >
+                            Edit APIs
+                          </button>
                           <button
                             role="menuitem"
                             onClick={() => {
@@ -960,7 +1258,8 @@ export default function SettingsPage() {
 
 
                 </div>
-              ))
+              );
+              })
             )}
           </div>
         </div>
@@ -968,43 +1267,264 @@ export default function SettingsPage() {
       </div>
       <Modal
         open={showForm}
-        title="Add Credential"
+        wide
+        title={editingCredId ? "Edit Project APIs" : "Add Project Credential"}
         onClose={() => {
           setShowForm(false);
+          setEditingCredId(null);
           setError("");
         }}
       >
-        <form onSubmit={handleAdd} className="space-y-4">
+        <form onSubmit={handleSaveCredential} className="space-y-5">
           {error && (
-            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">{error}</div>
+            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded text-sm">
+              {error}
+            </div>
           )}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700">Name *</label>
-              <input type="text" required value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} placeholder="e.g., Main Account" className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700">App ID *</label>
-              <input type="text" required value={formData.appId} onChange={(e) => setFormData({ ...formData, appId: e.target.value })} className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700">Secret *</label>
-              <input type="password" required value={formData.secret} onChange={(e) => setFormData({ ...formData, secret: e.target.value })} className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700">Bootstrap Token</label>
-              <input type="text" value={formData.bootstrapToken} onChange={(e) => setFormData({ ...formData, bootstrapToken: e.target.value })} placeholder="Default if empty" className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm" />
-            </div>
-            <div className="md:col-span-2">
-              <label className="block text-sm font-medium text-gray-700">Base URL</label>
-              <input type="text" value={formData.baseUrl} onChange={(e) => setFormData({ ...formData, baseUrl: e.target.value })} placeholder="https://cloud-as.ruijienetworks.com" className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm" />
-            </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-700">
+              Project Name *
+            </label>
+            <input
+              type="text"
+              required
+              value={formData.name}
+              onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+              placeholder="e.g., Main Account / Bukidnon Sites"
+              className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm"
+            />
+            <p className="mt-1 text-xs text-gray-500">
+              One project can use Ruijie Cloud API, TP-Link Omada Open API, or both together. If one API is filled in, the other is optional.
+            </p>
           </div>
+
+          <div className="border border-blue-200 bg-blue-50/30 rounded-lg p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-sm font-semibold text-gray-900">
+                  Ruijie Cloud API <span className="text-xs font-normal text-gray-500">(Optional if Omada is configured)</span>
+                </h4>
+              </div>
+              {editingCredId && !formData.clearRuijie && (formData.appId || credentials.find((c) => c.id === editingCredId)?.has_ruijie) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormData({
+                      ...formData,
+                      appId: "",
+                      secret: "",
+                      bootstrapToken: "",
+                      baseUrl: "",
+                      clearRuijie: true,
+                    })
+                  }
+                  className="text-xs text-red-600 hover:underline"
+                >
+                  Remove Ruijie API
+                </button>
+              )}
+              {formData.clearRuijie && (
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, clearRuijie: false })}
+                  className="text-xs text-blue-600 hover:underline"
+                >
+                  Undo remove
+                </button>
+              )}
+            </div>
+
+            {formData.clearRuijie ? (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                Ruijie API will be cleared from this project when you save.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    App ID
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.appId}
+                    onChange={(e) => setFormData({ ...formData, appId: e.target.value })}
+                    placeholder="Ruijie App ID"
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    App Secret
+                  </label>
+                  <input
+                    type="password"
+                    value={formData.secret}
+                    onChange={(e) => setFormData({ ...formData, secret: e.target.value })}
+                    placeholder={
+                      editingCredId && credentials.find((c) => c.id === editingCredId)?.has_ruijie
+                        ? "Leave blank to keep existing"
+                        : "Ruijie App Secret"
+                    }
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    Bootstrap Token
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.bootstrapToken}
+                    onChange={(e) => setFormData({ ...formData, bootstrapToken: e.target.value })}
+                    placeholder="Optional (default if empty)"
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    Ruijie Base URL
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.baseUrl}
+                    onChange={(e) => setFormData({ ...formData, baseUrl: e.target.value })}
+                    placeholder="https://cloud-as.ruijienetworks.com"
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="border border-teal-200 bg-teal-50/30 rounded-lg p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-sm font-semibold text-gray-900">
+                  TP-Link Omada Open API <span className="text-xs font-normal text-gray-500">(Optional if Ruijie is configured)</span>
+                </h4>
+              </div>
+              {editingCredId && !formData.clearOmada && (formData.omadaClientId || credentials.find((c) => c.id === editingCredId)?.has_omada) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormData({
+                      ...formData,
+                      omadaClientId: "",
+                      omadaClientSecret: "",
+                      omadaOmadacId: "",
+                      clearOmada: true,
+                    })
+                  }
+                  className="text-xs text-red-600 hover:underline"
+                >
+                  Remove Omada API
+                </button>
+              )}
+              {formData.clearOmada && (
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, clearOmada: false })}
+                  className="text-xs text-teal-700 hover:underline"
+                >
+                  Undo remove
+                </button>
+              )}
+            </div>
+
+            {formData.clearOmada ? (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                TP-Link Omada API will be cleared from this project when you save.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    Client ID
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.omadaClientId}
+                    onChange={(e) => setFormData({ ...formData, omadaClientId: e.target.value })}
+                    placeholder="Omada Open API Client ID"
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    Client Secret
+                  </label>
+                  <input
+                    type="password"
+                    value={formData.omadaClientSecret}
+                    onChange={(e) => setFormData({ ...formData, omadaClientSecret: e.target.value })}
+                    placeholder={
+                      editingCredId && credentials.find((c) => c.id === editingCredId)?.has_omada
+                        ? "Leave blank to keep existing"
+                        : "Omada Open API Client Secret"
+                    }
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    Omada Region Preset
+                  </label>
+                  <select
+                    value={
+                      OMADA_URL_PRESETS.some((p) => p.url === formData.omadaBaseUrl)
+                        ? formData.omadaBaseUrl
+                        : "custom"
+                    }
+                    onChange={(e) => {
+                      if (e.target.value !== "custom") {
+                        setFormData({ ...formData, omadaBaseUrl: e.target.value });
+                      }
+                    }}
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  >
+                    {OMADA_URL_PRESETS.map((preset) => (
+                      <option key={preset.url} value={preset.url}>
+                        {preset.label}
+                      </option>
+                    ))}
+                    <option value="custom">Custom HTTPS URL</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-700">
+                    Omada Northbound URL
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.omadaBaseUrl}
+                    onChange={(e) => setFormData({ ...formData, omadaBaseUrl: e.target.value })}
+                    placeholder={DEFAULT_OMADA_URL}
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-gray-700">
+                    Controller ID (omadacId) — Optional
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.omadaOmadacId}
+                    onChange={(e) => setFormData({ ...formData, omadaOmadacId: e.target.value })}
+                    placeholder="Leave empty to load all organizations/controllers under this account"
+                    className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md bg-white text-sm"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-3">
             <button
               type="button"
               onClick={() => {
                 setShowForm(false);
+                setEditingCredId(null);
                 setError("");
               }}
               className="px-4 py-2 text-sm font-medium text-gray-600 bg-transparent border border-gray-400 rounded-md hover:bg-gray-100"
@@ -1012,7 +1532,7 @@ export default function SettingsPage() {
               Cancel
             </button>
             <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-emerald-600 bg-transparent border border-emerald-600 rounded-md hover:bg-emerald-50 disabled:opacity-50">
-              {saving ? "Saving..." : "Save Credential"}
+              {saving ? "Saving..." : editingCredId ? "Update Project" : "Save Credential"}
             </button>
           </div>
         </form>
@@ -1050,86 +1570,161 @@ export default function SettingsPage() {
                         </p>
                       </div>
                       <div className="flex gap-2">
-                        <button onClick={() => selectAll(cred.id)} className="text-xs font-medium text-blue-600 bg-transparent border border-blue-600 hover:bg-blue-50 rounded px-2 py-1">
-                          Select All
-                        </button>
-                        <button onClick={() => deselectAll(cred.id)} className="text-xs font-medium text-red-600 bg-transparent border border-red-600 hover:bg-red-50 rounded px-2 py-1">
-                          Deselect All
-                        </button>
+                        {(cred.has_ruijie || (cred.app_id && cred.app_id.trim())) && (
+                          <>
+                            <button onClick={() => selectAll(cred.id)} className="text-xs font-medium text-blue-600 bg-transparent border border-blue-600 hover:bg-blue-50 rounded px-2 py-1">
+                              Select All
+                            </button>
+                            <button onClick={() => deselectAll(cred.id)} className="text-xs font-medium text-red-600 bg-transparent border border-red-600 hover:bg-red-50 rounded px-2 py-1">
+                              Deselect All
+                            </button>
+                          </>
+                        )}
                         <button onClick={() => saveProjectSelection(cred.id)} disabled={savingProjects === cred.id} className="px-3 py-1 text-xs font-medium text-green-600 bg-transparent border border-green-600 rounded hover:bg-green-50 disabled:opacity-50">
                           {savingProjects === cred.id ? "Saving..." : "Save Selection"}
                         </button>
                       </div>
                     </div>
 
-                    <div className="space-y-1">
-                      {(projectTrees[cred.id] || []).length > 0 ? (
-                        (projectTrees[cred.id] || []).map((node) => (
-                          <TreeNodeRow
-                            key={node.groupId}
-                            node={node}
-                            credId={cred.id}
-                            depth={0}
-                            selectedIds={selectedIds}
-                            toggleProject={toggleProject}
-                          />
-                        ))
-                      ) : (availableProjects[cred.id] || []).length > 0 ? (
-                        (availableProjects[cred.id] || []).map((project) => {
-                          const rawSel = selectedIds[cred.id];
-                          const treeSel = projectTrees[cred.id]
-                            ? expandToLeafSelection(projectTrees[cred.id], rawSel ?? null)
-                            : (rawSel as number[] | null);
-                          const isSelected =
-                            treeSel === null ||
-                            treeSel === undefined ||
-                            treeSel.includes(project.groupId);
-                          return (
-                            <label
-                              key={project.groupId}
-                              className={`flex items-center gap-3 p-2 rounded cursor-pointer transition-colors ${isSelected ? "bg-blue-50" : "hover:bg-gray-100"}`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => toggleProject(cred.id, project.groupId)}
-                                className="h-4 w-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
+                    {(cred.has_ruijie || (cred.app_id && cred.app_id.trim())) && (
+                      <>
+                        <div className="space-y-1">
+                          {(projectTrees[cred.id] || []).length > 0 ? (
+                            (projectTrees[cred.id] || []).map((node) => (
+                              <TreeNodeRow
+                                key={node.groupId}
+                                node={node}
+                                credId={cred.id}
+                                depth={0}
+                                selectedIds={selectedIds}
+                                toggleProject={toggleProject}
                               />
-                              <div className="flex-1 min-w-0">
-                                <span className="text-sm font-medium text-gray-900">
-                                  {project.name}
-                                </span>
-                                <span className="text-xs text-gray-500 ml-2">
-                                  {project.type} &middot; ID: {project.groupId}
-                                </span>
-                              </div>
-                            </label>
-                          );
-                        })
-                      ) : (
-                        <p className="text-sm text-gray-500 text-center py-4">
-                          No projects found for this credential
-                        </p>
-                      )}
-                    </div>
+                            ))
+                          ) : (availableProjects[cred.id] || []).length > 0 ? (
+                            (availableProjects[cred.id] || []).map((project) => {
+                              const rawSel = selectedIds[cred.id];
+                              const treeSel = projectTrees[cred.id]
+                                ? expandToLeafSelection(projectTrees[cred.id], rawSel ?? null)
+                                : (rawSel as number[] | null);
+                              const isSelected =
+                                treeSel === null ||
+                                treeSel === undefined ||
+                                treeSel.includes(project.groupId);
+                              return (
+                                <label
+                                  key={project.groupId}
+                                  className={`flex items-center gap-3 p-2 rounded cursor-pointer transition-colors ${isSelected ? "bg-blue-50" : "hover:bg-gray-100"}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={() => toggleProject(cred.id, project.groupId)}
+                                    className="h-4 w-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500"
+                                  />
+                                  <div className="flex-1 min-w-0">
+                                    <span className="text-sm font-medium text-gray-900">
+                                      {project.name}
+                                    </span>
+                                    <span className="text-xs text-gray-500 ml-2">
+                                      {project.type} &middot; ID: {project.groupId}
+                                    </span>
+                                  </div>
+                                </label>
+                              );
+                            })
+                          ) : (
+                            <p className="text-sm text-gray-500 text-center py-4">
+                              No Ruijie projects found for this credential
+                            </p>
+                          )}
+                        </div>
 
-                    <p className="text-xs text-gray-400 mt-3">
-                      {selectedIds[cred.id] === null || selectedIds[cred.id] === undefined
-                        ? "All projects are selected (default)"
-                        : (() => {
-                            const tree = projectTrees[cred.id];
-                            const expanded = tree
-                              ? expandToLeafSelection(tree, selectedIds[cred.id]!)
-                              : selectedIds[cred.id];
-                            const leafTotal = tree
-                              ? collectLeafIds(tree).length
-                              : (availableProjects[cred.id] || []).length;
-                            if (expanded === null) {
-                              return "All projects are selected (default)";
-                            }
-                            return `${expanded.length} of ${leafTotal} leaf projects selected`;
-                          })()}
-                    </p>
+                        <p className="text-xs text-gray-400 mt-3">
+                          {selectedIds[cred.id] === null || selectedIds[cred.id] === undefined
+                            ? "All Ruijie projects are selected (default)"
+                            : (() => {
+                                const tree = projectTrees[cred.id];
+                                const expanded = tree
+                                  ? expandToLeafSelection(tree, selectedIds[cred.id]!)
+                                  : selectedIds[cred.id];
+                                const leafTotal = tree
+                                  ? collectLeafIds(tree).length
+                                  : (availableProjects[cred.id] || []).length;
+                                if (expanded === null) {
+                                  return "All Ruijie projects are selected (default)";
+                                }
+                                return `${expanded.length} of ${leafTotal} leaf projects selected`;
+                              })()}
+                        </p>
+                      </>
+                    )}
+
+                    {/* TP-Link Omada sites checklist */}
+                    {(omadaSites[cred.id] || []).length > 0 && (
+                      <div className="mt-5 pt-4 border-t border-gray-200">
+                        <div className="flex items-center justify-between mb-3">
+                          <div>
+                            <h4 className="text-sm font-medium text-gray-700">
+                              TP-Link Omada sites to monitor
+                            </h4>
+                            <p className="text-xs text-gray-400 mt-0.5">
+                              Sites discovered via TP-Link Omada Open API
+                            </p>
+                          </div>
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => selectAllOmada(cred.id)}
+                              className="text-xs font-medium text-blue-600 bg-transparent border border-blue-600 hover:bg-blue-50 rounded px-2 py-1"
+                            >
+                              Select All
+                            </button>
+                            <button
+                              onClick={() => deselectAllOmada(cred.id)}
+                              className="text-xs font-medium text-red-600 bg-transparent border border-red-600 hover:bg-red-50 rounded px-2 py-1"
+                            >
+                              Deselect All
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          {(omadaSites[cred.id] || []).map((site) => {
+                            const isSelected = isOmadaSelected(cred.id, site.siteKey);
+                            return (
+                              <label
+                                key={site.siteKey}
+                                className={`flex items-center gap-3 p-2 rounded cursor-pointer transition-colors ${isSelected ? "bg-teal-50" : "hover:bg-gray-100"}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  onChange={() => toggleOmadaSite(cred.id, site.siteKey)}
+                                  className="h-4 w-4 text-teal-600 rounded border-gray-300 focus:ring-teal-500"
+                                />
+                                <div className="flex-1 min-w-0">
+                                  <span className="text-sm font-medium text-gray-900">
+                                    {site.name}
+                                  </span>
+                                  <span className="text-xs text-gray-500 ml-2">
+                                    OMADA &middot; ID: {site.groupId}
+                                    {site.region ? ` · ${site.region}` : ""}
+                                  </span>
+                                </div>
+                                {site.orgName && (
+                                  <span className="text-xs text-teal-700 shrink-0">
+                                    {site.orgName}
+                                  </span>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+
+                        <p className="text-xs text-gray-400 mt-3">
+                          {getOmadaSelectionLabel(cred.id)}
+                        </p>
+                      </div>
+                    )}
 
                     {/* Shared/received projects checklist */}
                     {(sharedProjects[cred.id] || []).length > 0 && (

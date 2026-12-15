@@ -113,6 +113,7 @@ export default function SitesPage() {
   const [filter, setFilter] = useState<"all" | "offline" | "online">("all");
   const [search, setSearch] = useState("");
   const [authExpired, setAuthExpired] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
 
@@ -136,6 +137,9 @@ export default function SitesPage() {
         }
         const data = await res.json();
         setProjects(data.projects || []);
+        if (data.access?.role === "admin") {
+          setIsAdmin(true);
+        }
       } catch {
         console.error("Failed to load sites");
       } finally {
@@ -214,12 +218,14 @@ export default function SitesPage() {
             >
               &larr; Dashboard
             </button>
-            <button
-              onClick={() => router.push("/cartrack")}
-              className="px-3 py-2 text-sm font-medium text-blue-600 bg-white border border-blue-500 rounded-md hover:bg-blue-50"
-            >
-              Cartrack
-            </button>
+            {isAdmin && (
+              <button
+                onClick={() => router.push("/cartrack")}
+                className="px-3 py-2 text-sm font-medium text-blue-600 bg-white border border-blue-500 rounded-md hover:bg-blue-50"
+              >
+                Cartrack
+              </button>
+            )}
             <h1 className="text-2xl font-bold text-gray-900">All Sites</h1>
           </div>
           <span className="text-sm font-mono text-gray-600">{currentTime}</span>

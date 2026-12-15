@@ -257,12 +257,18 @@ export default function ScheduledAlarmRunner() {
     [clearSoundRepeat, dismissToast]
   );
 
+  const forbiddenRef = useRef(false);
+
   const fetchAlarms = useCallback(async () => {
-    if (isLoginPage) return;
+    if (isLoginPage || forbiddenRef.current) return;
     try {
       const res = await authFetch("/api/settings/alarms", {
         cache: "no-store",
       });
+      if (res.status === 401 || res.status === 403) {
+        forbiddenRef.current = true;
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as { alarms?: ScheduledAlarm[] };
       if (Array.isArray(data.alarms)) {
@@ -280,11 +286,9 @@ export default function ScheduledAlarmRunner() {
     if (isLoginPage) return;
     fetchAlarms();
 
-    const refreshTimer = window.setInterval(fetchAlarms, 60_000);
+    const refreshTimer = window.setInterval(fetchAlarms, 10 * 60_000);
     const onUpdated = () => {
-      void fetchAlarms();
-    };
-    const onFocus = () => {
+      forbiddenRef.current = false;
       void fetchAlarms();
     };
     const onTest = (e: Event) => {
@@ -302,13 +306,13 @@ export default function ScheduledAlarmRunner() {
     };
 
     window.addEventListener(ALARMS_UPDATED_EVENT, onUpdated);
-    window.addEventListener("focus", onFocus);
     window.addEventListener(ALARMS_TEST_EVENT, onTest);
 
     let bc: BroadcastChannel | null = null;
     try {
       bc = new BroadcastChannel(ALARMS_BROADCAST_CHANNEL);
       bc.onmessage = () => {
+        forbiddenRef.current = false;
         void fetchAlarms();
       };
     } catch {
@@ -318,7 +322,6 @@ export default function ScheduledAlarmRunner() {
     return () => {
       window.clearInterval(refreshTimer);
       window.removeEventListener(ALARMS_UPDATED_EVENT, onUpdated);
-      window.removeEventListener("focus", onFocus);
       window.removeEventListener(ALARMS_TEST_EVENT, onTest);
       if (bc) bc.close();
     };
@@ -359,7 +362,7 @@ export default function ScheduledAlarmRunner() {
     };
 
     checkSchedule();
-    const ticker = window.setInterval(checkSchedule, 500);
+    const ticker = window.setInterval(checkSchedule, 5_000);
     return () => window.clearInterval(ticker);
   }, [isLoginPage, showAlarmToast]);
 
