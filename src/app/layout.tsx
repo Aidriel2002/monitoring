@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "RUIJIE Monitoring Dashboard",
-  description: "Real-time monitoring for RUIJIE received projects",
+  title: "Multifactors Sales Monitoring",
+  description: "Real-time monitoring for Multifactors Sales projects",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
