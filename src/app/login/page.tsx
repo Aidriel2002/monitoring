@@ -53,11 +53,11 @@ export default function LoginPage() {
         <div className="flex items-center justify-center gap-2.5">
           <div className="w-2.5 h-6 rounded-sm bg-slate-900" />
           <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-            Multifactors Operations Console
+            Multifactors Sales Operation
           </h1>
         </div>
         <p className="mt-2 text-center text-xs text-slate-500">
-          Sign in to Network Monitoring &amp; Cartrack Fleet
+          Welcome back! Please sign in to your account.
         </p>
       </div>
 
