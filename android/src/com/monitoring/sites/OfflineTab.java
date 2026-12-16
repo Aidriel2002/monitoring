@@ -64,9 +64,9 @@ final class OfflineTab implements Tab {
         if (d != null) items.addAll(d.offline);
         adapter.notifyDataSetChanged();
         if (d == null) {
-            empty.setText(repo.error() != null ? repo.error() : "Loading sites…");
+            empty.setText(repo.error() != null ? repo.error() : "Loading sites...");
         } else if (items.isEmpty()) {
-            empty.setText("No offline sites 🎉");
+            empty.setText("No offline sites");
         }
         empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
     }

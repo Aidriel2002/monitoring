@@ -32,7 +32,7 @@ final class DashboardTab implements Tab {
         body.removeAllViews();
         Model.Data d = repo.data();
         if (d == null) {
-            String msg = repo.error() != null ? repo.error() : "Loading sitesâ€¦";
+            String msg = repo.error() != null ? repo.error() : "Loading sites...";
             TextView t = Ui.text(ctx, msg, 15, Ui.MUTED, false);
             t.setGravity(Gravity.CENTER);
             body.addView(t, Ui.lp(-1, -2, ctx, 0, 48, 0, 0));
@@ -47,7 +47,7 @@ final class DashboardTab implements Tab {
         hero.addView(Ui.text(ctx, d.down == 1 ? "site down" : "sites down", 16, Ui.TEXT, true));
         String sub = d.down == 0
                 ? "All " + d.total + " sites are online"
-                : d.fullyDown + " fully offline Â· " + d.partiallyDown() + " partially offline";
+                : d.fullyDown + " fully offline \u00B7 " + d.partiallyDown() + " partially offline";
         hero.addView(Ui.text(ctx, sub, 13, Ui.MUTED, false));
         body.addView(hero, Ui.lp(-1, -2, ctx, 0, 0, 0, 12));
 
@@ -84,7 +84,7 @@ final class DashboardTab implements Tab {
                     12, Ui.AMBER, false), Ui.lp(-2, -2, ctx, 4, 12, 0, 0));
         }
         long checked = repo.fetchedAt();
-        body.addView(Ui.text(ctx, "Checked " + Ui.clock(checked) + "  Â·  data from "
+        body.addView(Ui.text(ctx, "Checked " + Ui.clock(checked) + "  \u00B7  data from "
                 + Ui.clock(d.at > 0 ? d.at : checked), 12, Ui.MUTED, false),
                 Ui.lp(-2, -2, ctx, 4, 12, 0, 0));
     }

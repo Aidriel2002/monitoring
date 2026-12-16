@@ -49,23 +49,16 @@ final class Store {
         cacheFile = new File(app.getFilesDir(), "sites.bin");
     }
 
-    // ---- plain settings -------------------------------------------------
+    // ---- fixed configuration -------------------------------------------
 
+    /** The server is fixed at build time; users cannot change it. */
     static String server() {
-        return prefs.getString("server", Config.DEFAULT_SERVER);
+        return Config.DEFAULT_SERVER;
     }
 
-    static void setServer(String url) {
-        prefs.edit().putString("server", url).apply();
-    }
-
-    /** Auto-check interval in minutes; 0 = manual refresh only. */
+    /** Fixed auto-check interval in minutes (matches the server's status cycle). */
     static int intervalMin() {
-        return prefs.getInt("interval", 10);
-    }
-
-    static void setIntervalMin(int minutes) {
-        prefs.edit().putInt("interval", minutes).apply();
+        return 10;
     }
 
     // ---- session --------------------------------------------------------
@@ -97,7 +90,7 @@ final class Store {
         }
     }
 
-    /** Sign out: drop tokens and any cached site data. Keeps server + interval. */
+    /** Sign out: drop tokens and any cached site data. */
     static synchronized void clearAll() {
         prefs.edit().remove("session").apply();
         clearCache();

@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -71,18 +72,21 @@ public class MainActivity extends Activity implements Repo.Listener, SettingsTab
         bar.setBackgroundColor(Ui.PRIMARY);
         int pad = Ui.dp(this, 16);
         bar.setPadding(pad, Ui.dp(this, 12), pad, Ui.dp(this, 12));
-        TextView title = Ui.text(this, "Site Monitor", 18, Color.WHITE, true);
+        TextView title = Ui.text(this, "Multifactors Sales Monitoring", 16, Color.WHITE, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
         spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
         spinner.setVisibility(View.INVISIBLE);
-        bar.addView(spinner, new LinearLayout.LayoutParams(Ui.dp(this, 20), Ui.dp(this, 20)));
-        refreshBtn = Ui.text(this, "\u21BB", 24, Color.WHITE, true);
-        refreshBtn.setPadding(Ui.dp(this, 16), 0, 0, 0);
+        bar.addView(spinner, Ui.lp(Ui.dp(this, 20), Ui.dp(this, 20), this, 8, 0, 0, 0));
+        refreshBtn = Ui.text(this, "Refresh", 13, Color.WHITE, true);
+        refreshBtn.setBackground(Ui.box(this, 0xFF1E40AF, 8, 0));
+        refreshBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6));
         refreshBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) { repo.manualRefresh(); }
         });
-        bar.addView(refreshBtn);
+        bar.addView(refreshBtn, Ui.lp(-2, -2, this, 10, 0, 0, 0));
         root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
         banner = Ui.text(this, "", 12, Color.WHITE, false);
@@ -157,7 +161,7 @@ public class MainActivity extends Activity implements Repo.Listener, SettingsTab
         spinner.setVisibility(repo.loading() ? View.VISIBLE : View.INVISIBLE);
         String err = repo.error();
         if (err != null) {
-            banner.setText("\u26A0 " + err + (repo.data() != null ? " \u2014 showing last known data" : ""));
+            banner.setText("Warning: " + err + (repo.data() != null ? " - showing last known data" : ""));
             banner.setVisibility(View.VISIBLE);
         } else {
             banner.setVisibility(View.GONE);
@@ -174,9 +178,6 @@ public class MainActivity extends Activity implements Repo.Listener, SettingsTab
 
     @Override
     public void onLoggedOut() { goToLogin(); }
-
-    @Override
-    public void onIntervalChanged() { reschedule(); }
 
     @Override
     public void onLogout() {

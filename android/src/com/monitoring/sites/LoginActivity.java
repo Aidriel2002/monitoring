@@ -22,7 +22,7 @@ import java.io.IOException;
 
 public class LoginActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
-    private EditText server, email, password;
+    private EditText email, password;
     private Button submit;
     private TextView error;
 
@@ -66,16 +66,10 @@ public class LoginActivity extends Activity {
         col.setPadding(pad, pad, pad, pad);
         scroll.addView(col, new ScrollView.LayoutParams(-1, -2));
 
-        TextView title = Ui.text(this, "Site Monitor", 28, Ui.TEXT, true);
+        TextView title = Ui.text(this, "Multifactors Sales Monitoring", 26, Ui.TEXT, true);
         col.addView(title);
         col.addView(Ui.text(this, "Sign in to view site status", 14, Ui.MUTED, false),
                 Ui.lp(-2, -2, this, 0, 2, 0, 24));
-
-        server = field("Server (https://...)", InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_URI);
-        server.setText(Store.server());
-        server.setTextSize(13);
-        col.addView(server, Ui.lp(-1, -2, this, 0, 0, 0, 12));
 
         email = field("Email", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
@@ -112,11 +106,11 @@ public class LoginActivity extends Activity {
     }
 
     private void attempt() {
-        final String origin = Api.normalizeServer(server.getText().toString());
+        final String origin = Api.normalizeServer(Store.server());
         final String mail = email.getText().toString().trim();
         final String pass = password.getText().toString();
         if (origin == null) {
-            fail("Enter a valid https:// server address");
+            fail("App is not configured with a valid server address");
             return;
         }
         if (mail.isEmpty() || pass.isEmpty()) {
@@ -125,7 +119,7 @@ public class LoginActivity extends Activity {
         }
         error.setVisibility(View.GONE);
         submit.setEnabled(false); // one attempt at a time
-        submit.setText("Signing in\u2026");
+        submit.setText("Signing in...");
 
         new Thread(new Runnable() {
             @Override
@@ -163,7 +157,6 @@ public class LoginActivity extends Activity {
                             fail(f);
                             return;
                         }
-                        Store.setServer(origin);
                         Store.saveSession(s);
                         startActivity(new Intent(LoginActivity.this, MainActivity.class));
                         finish();

@@ -4,24 +4,15 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 
 final class SettingsTab implements Tab {
     interface Host {
-        void onIntervalChanged();
-
         void onLogout();
     }
-
-    private static final String[] LABELS = {"Manual only", "Every 5 minutes", "Every 10 minutes",
-            "Every 15 minutes"};
-    private static final int[] MINUTES = {0, 5, 10, 15};
 
     private final Context ctx;
     private final Repo repo;
@@ -54,28 +45,12 @@ final class SettingsTab implements Tab {
         server.addView(Ui.text(ctx, Store.server(), 14, Ui.TEXT, false));
         body.addView(server, Ui.lp(-1, -2, ctx, 0, 0, 0, 12));
 
-        // Refresh interval
+        // Refresh interval (fixed)
         LinearLayout refresh = Ui.card(ctx);
         refresh.addView(Ui.text(ctx, "Auto-check (while the app is open)", 13, Ui.MUTED, true));
-        final Spinner spinner = new Spinner(ctx);
-        spinner.setAdapter(new ArrayAdapter<>(ctx, android.R.layout.simple_spinner_dropdown_item,
-                LABELS));
-        int current = Store.intervalMin();
-        for (int i = 0; i < MINUTES.length; i++) if (MINUTES[i] == current) spinner.setSelection(i);
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View v, int pos, long id) {
-                if (MINUTES[pos] != Store.intervalMin()) {
-                    Store.setIntervalMin(MINUTES[pos]);
-                    host.onIntervalChanged();
-                }
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        refresh.addView(spinner);
-        refresh.addView(Ui.text(ctx, "No background activity — the app only checks while it is on "
+        refresh.addView(Ui.text(ctx, "Every 10 minutes (fixed)", 15, Ui.TEXT, true),
+                Ui.lp(-2, -2, ctx, 0, 4, 0, 4));
+        refresh.addView(Ui.text(ctx, "No background activity - the app only checks while it is on "
                 + "screen. The server refreshes device status every 10 minutes.", 12, Ui.MUTED, false));
         body.addView(refresh, Ui.lp(-1, -2, ctx, 0, 0, 0, 12));
 
@@ -110,7 +85,8 @@ final class SettingsTab implements Tab {
         });
         body.addView(logout, Ui.lp(-1, -2, ctx, 0, 4, 0, 12));
 
-        TextView ver = Ui.text(ctx, "Site Monitor " + Config.VERSION_NAME, 12, Ui.MUTED, false);
+        TextView ver = Ui.text(ctx, "Multifactors Sales Monitoring " + Config.VERSION_NAME,
+                12, Ui.MUTED, false);
         ver.setGravity(Gravity.CENTER);
         body.addView(ver, Ui.lp(-1, -2, ctx, 0, 4, 0, 0));
     }

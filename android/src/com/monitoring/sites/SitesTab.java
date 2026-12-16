@@ -104,7 +104,7 @@ final class SitesTab implements Tab {
             for (int i = 0; i < shown.size(); i++) list.expandGroup(i);
         }
         if (d == null) {
-            empty.setText(repo.error() != null ? repo.error() : "Loading sites…");
+            empty.setText(repo.error() != null ? repo.error() : "Loading sites...");
         } else {
             empty.setText("No matching sites");
         }
@@ -155,8 +155,8 @@ final class SitesTab implements Tab {
             }
             TextView[] tv = (TextView[]) row.getTag();
             Model.Project p = shown.get(g);
-            tv[0].setText((expanded ? "▾  " : "▸  ") + p.name);
-            tv[1].setText(p.down > 0 ? p.down + " down · " + p.sites.size() + " sites"
+            tv[0].setText((expanded ? "\u25BE  " : "\u25B8  ") + p.name);
+            tv[1].setText(p.down > 0 ? p.down + " down \u00B7 " + p.sites.size() + " sites"
                     : p.sites.size() + " sites");
             tv[1].setTextColor(p.down > 0 ? Ui.RED : Ui.MUTED);
             return row;

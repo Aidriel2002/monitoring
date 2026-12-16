@@ -11,8 +11,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.time.Instant;
-import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 /** Tiny view-building and formatting helpers (keeps the app dependency-free). */
 final class Ui {
@@ -20,8 +21,10 @@ final class Ui {
             RED = 0xFFD32F2F, AMBER = 0xFFD97706, GREEN = 0xFF2E7D32, PRIMARY = 0xFF1D4ED8,
             LINE = 0xFFE5E7EB;
 
-    private static final DateTimeFormatter HM = DateTimeFormatter.ofPattern("HH:mm");
-    private static final DateTimeFormatter DHM = DateTimeFormatter.ofPattern("d MMM HH:mm");
+    private static final ZoneOffset GMT8 = ZoneOffset.ofHours(8);
+    private static final DateTimeFormatter HM = DateTimeFormatter.ofPattern("h:mm a", Locale.US);
+    private static final DateTimeFormatter DHM =
+            DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.US);
 
     private Ui() {}
 
@@ -78,11 +81,13 @@ final class Ui {
     // ---- formatting -----------------------------------------------------
 
     static String clock(long ms) {
-        return HM.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()));
+        if (ms <= 0) return "-";
+        return HM.format(Instant.ofEpochMilli(ms).atOffset(GMT8)) + " GMT+8";
     }
 
     static String dateTime(long ms) {
-        return DHM.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()));
+        if (ms <= 0) return "-";
+        return DHM.format(Instant.ofEpochMilli(ms).atOffset(GMT8)) + " GMT+8";
     }
 
     /** "3d 4h", "2h 15m", "12m", "<1m". */

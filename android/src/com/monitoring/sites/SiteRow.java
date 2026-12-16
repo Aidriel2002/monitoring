@@ -41,10 +41,10 @@ final class SiteRow extends LinearLayout {
         dot.setBackground(Ui.box(c, color, 5, 0));
         title.setText(s.name);
         StringBuilder sb = new StringBuilder();
-        if (showProject) sb.append(s.project).append(" · ");
+        if (showProject) sb.append(s.project).append(" \u00B7 ");
         if (s.isDown()) {
             sb.append(s.offline).append(" of ").append(s.devices()).append(" devices offline");
-            if (!s.province.isEmpty()) sb.append(" · ").append(s.province);
+            if (!s.province.isEmpty()) sb.append(" \u00B7 ").append(s.province);
             if (s.since > 0) sb.append("\n").append(Ui.since(s)).append(" (since ")
                     .append(Ui.dateTime(s.since)).append(")");
         } else {

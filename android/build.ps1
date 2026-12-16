@@ -9,9 +9,9 @@
   Output: android\build\site-monitor.apk  (signed, zip-aligned)
 #>
 param(
-  [string]$ServerUrl = "",
-  [string]$VersionName = "1.0.0",
-  [int]$VersionCode = 1
+  [string]$ServerUrl = "https://monitoring.multifactors-sales.com",
+  [string]$VersionName = "1.0.1",
+  [int]$VersionCode = 2
 )
 
 $ErrorActionPreference = "Stop"
