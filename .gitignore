@@ -42,3 +42,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Android client (signing key, build output)
+/android/build/
+/android/release.keystore
+/android/keystore.properties

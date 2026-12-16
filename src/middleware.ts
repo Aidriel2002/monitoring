@@ -6,6 +6,9 @@ const publicPaths = [
   "/api/auth/login",
   "/api/auth/logout",
   "/api/auth/refresh",
+  // Android client: authenticates with a Bearer token inside each handler
+  // (no cookies), so the cookie gate below must not intercept it.
+  "/api/mobile",
 ];
 
 export function middleware(request: NextRequest) {
