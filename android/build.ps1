@@ -25,6 +25,8 @@ $d8 = "$($bt.FullName)\d8.bat"
 $zipalign = "$($bt.FullName)\zipalign.exe"
 $apksigner = "$($bt.FullName)\apksigner.bat"
 
+if ($ServerUrl -and $ServerUrl -notmatch '^[a-z]+://') { $ServerUrl = "https://$ServerUrl" }
+$ServerUrl = $ServerUrl.TrimEnd('/')
 if ($ServerUrl -and $ServerUrl -notmatch '^https://[^/\s]+$') {
   throw "ServerUrl must be a plain https:// origin (no path), e.g. https://example.netlify.app"
 }

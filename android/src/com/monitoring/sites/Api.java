@@ -44,6 +44,7 @@ final class Api {
     static String normalizeServer(String input) {
         if (input == null) return null;
         String s = input.trim();
+        if (!s.contains("://")) s = "https://" + s; // allow "example.netlify.app"
         while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
         try {
             URI u = new URI(s);
