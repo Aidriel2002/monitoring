@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { createClient, type User } from "@supabase/supabase-js";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
@@ -67,7 +67,136 @@ export function getSupabaseAuthAdminClient() {
 }
 
 const AUTH_USER_CACHE_TTL_MS = 5 * 60_000;
+const SIGNED_SESSION_COOKIE = "sb-auth-meta";
+/** Cross-lambda verification TTL (5 minutes) to cut serverless Auth/DB hits ~90%+. */
+const SIGNED_SESSION_TTL_MS = 5 * 60_000;
 const inflightAuthLookups = new Map<string, Promise<User | null>>();
+
+function getCookieSigningSecret(): string | null {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!key) return null;
+  return createHash("sha256").update(`session-meta:${key}`).digest("hex");
+}
+
+function tokenShortHash(accessToken: string): string {
+  return createHash("sha256").update(accessToken).digest("hex").slice(0, 24);
+}
+
+interface SignedSessionPayload {
+  h: string;
+  id: string;
+  em: string;
+  ac: SessionAccessInfo;
+  exp: number;
+}
+
+function signSessionPayload(payload: SignedSessionPayload): string | null {
+  const secret = getCookieSigningSecret();
+  if (!secret) return null;
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  // Stay safely below browser 4KB cookie limit for accounts with huge scopes.
+  if (encoded.length > 3000) return null;
+  const sig = createHmac("sha256", secret).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+function verifySignedSessionCookie(
+  rawCookie: string | undefined,
+  accessToken: string
+): SignedSessionPayload | null {
+  if (!rawCookie || !accessToken) return null;
+  const secret = getCookieSigningSecret();
+  if (!secret) return null;
+
+  const dot = rawCookie.indexOf(".");
+  if (dot <= 0) return null;
+  const encoded = rawCookie.slice(0, dot);
+  const sig = rawCookie.slice(dot + 1);
+  if (!encoded || !sig) return null;
+
+  const expectedSig = createHmac("sha256", secret).update(encoded).digest("base64url");
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expectedSig, "utf8");
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(encoded, "base64url").toString("utf8")
+    ) as SignedSessionPayload;
+    if (
+      !parsed ||
+      typeof parsed.id !== "string" ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= Date.now() ||
+      parsed.h !== tokenShortHash(accessToken) ||
+      !parsed.ac
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function attachSignedSessionCookie(
+  response: NextResponse,
+  request: Request,
+  user: Pick<User, "id" | "email">,
+  access: SessionAccessInfo
+): NextResponse {
+  const cookies = parseRequestCookies(request);
+  const accessToken = cookies["sb-access-token"];
+  if (!accessToken) return response;
+
+  return attachSignedSessionCookieForToken(
+    response,
+    accessToken,
+    user,
+    access,
+    isSecureRequest(request)
+  );
+}
+
+export function attachSignedSessionCookieForToken(
+  response: NextResponse,
+  accessToken: string,
+  user: Pick<User, "id" | "email">,
+  access: SessionAccessInfo,
+  secure: boolean
+): NextResponse {
+  const jwtExp = readJwtExpMs(accessToken);
+  const maxExp = Math.min(
+    Date.now() + SIGNED_SESSION_TTL_MS,
+    jwtExp ? jwtExp - 5_000 : Date.now() + SIGNED_SESSION_TTL_MS
+  );
+  if (maxExp <= Date.now() + 5_000) return response;
+
+  const signed = signSessionPayload({
+    h: tokenShortHash(accessToken),
+    id: user.id,
+    em: user.email || "",
+    ac: access,
+    exp: maxExp,
+  });
+  if (!signed) return response;
+
+  response.cookies.set(SIGNED_SESSION_COOKIE, signed, {
+    httpOnly: true,
+    secure,
+    sameSite: "lax",
+    path: "/",
+    maxAge: Math.max(10, Math.floor((maxExp - Date.now()) / 1000)),
+  });
+  return response;
+}
+
+export function clearSignedSessionCookie(response: NextResponse): NextResponse {
+  response.cookies.delete(SIGNED_SESSION_COOKIE);
+  return response;
+}
 
 function tokenCacheKey(accessToken: string): string {
   const hash = createHash("sha256").update(accessToken).digest("hex").slice(0, 32);
@@ -263,13 +392,69 @@ export async function resolveUserAccessInfo(
 }
 
 export type AuthCheckResult =
-  | { ok: true; user: User; access: SessionAccessInfo }
+  | {
+      ok: true;
+      user: User;
+      access: SessionAccessInfo;
+      needsSessionCookie?: boolean;
+    }
   | { ok: false; response: NextResponse };
 
 export async function requireAuthenticatedAccess(
   request: Request,
   options?: { force?: boolean }
 ): Promise<AuthCheckResult> {
+  const cookies = parseRequestCookies(request);
+  const accessToken = cookies["sb-access-token"];
+  if (!accessToken) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
+
+  const expMs = readJwtExpMs(accessToken);
+  if (expMs !== null && expMs <= Date.now()) {
+    cacheClear(tokenCacheKey(accessToken));
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
+    };
+  }
+
+  if (!options?.force) {
+    const signed = verifySignedSessionCookie(
+      cookies[SIGNED_SESSION_COOKIE],
+      accessToken
+    );
+    if (signed) {
+      if (signed.ac.role !== "admin" && !signed.ac.isActive) {
+        return {
+          ok: false,
+          response: NextResponse.json(
+            { error: "This account has been deactivated by an administrator." },
+            { status: 403 }
+          ),
+        };
+      }
+      const syntheticUser = {
+        id: signed.id,
+        email: signed.em,
+        app_metadata: {
+          role: signed.ac.role,
+          admin_user_id: signed.ac.adminUserId,
+        },
+        user_metadata: {},
+      } as unknown as User;
+      return {
+        ok: true,
+        user: syntheticUser,
+        access: signed.ac,
+        needsSessionCookie: false,
+      };
+    }
+  }
+
   const user = await getAuthenticatedSupabaseUser(request);
   if (!user) {
     return {
@@ -287,7 +472,7 @@ export async function requireAuthenticatedAccess(
       ),
     };
   }
-  return { ok: true, user, access };
+  return { ok: true, user, access, needsSessionCookie: true };
 }
 
 export async function requireAdminAccess(

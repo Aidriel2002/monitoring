@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
 import {
+  attachSignedSessionCookieForToken,
+  clearSignedSessionCookie,
   invalidateAuthTokenCache,
   isSecureRequest,
+  resolveUserAccessInfo,
 } from "@/lib/auth-access";
 
 function parseCookies(request: Request): Record<string, string> {
@@ -70,12 +73,28 @@ export async function POST(request: Request) {
       invalidateAuthTokenCache(cookies["sb-access-token"]);
     }
 
-    return setAuthCookies(
+    const secureCookie = isSecureRequest(request);
+    const response = setAuthCookies(
       NextResponse.json({ ok: true }),
       data.session.access_token,
       data.session.refresh_token,
-      isSecureRequest(request)
+      secureCookie
     );
+
+    if (data.user) {
+      const access = await resolveUserAccessInfo(data.user, { force: true });
+      attachSignedSessionCookieForToken(
+        response,
+        data.session.access_token,
+        data.user,
+        access,
+        secureCookie
+      );
+    } else {
+      clearSignedSessionCookie(response);
+    }
+
+    return response;
   } catch {
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }

@@ -2,8 +2,10 @@ import { NextResponse, after } from "next/server";
 import type { User } from "@supabase/supabase-js";
 import { getSupabaseServiceRole } from "@/lib/supabase";
 import {
-  getAuthenticatedSupabaseUser,
+  attachSignedSessionCookie,
+  attachSignedSessionCookieForToken,
   isSecureRequest,
+  requireAuthenticatedAccess,
   resolveUserAccessInfo,
 } from "@/lib/auth-access";
 import { cacheClear, cacheGet, cacheSet } from "@/lib/cache";
@@ -36,6 +38,9 @@ import {
 import {
   reverseGeocodeProvince,
   geocodeSiteName,
+  geoProvinceKey,
+  geoSiteNameCacheKey,
+  warmGeoCacheBatch,
   isValidGeoForSite,
   inferRegion10Province,
   fallbackRegion10Coords,
@@ -81,16 +86,13 @@ export interface RateLimitedCredential {
   retryInSeconds: number;
 }
 
-interface ResolvedUser {
-  user: User | null;
-  /** Present when the access token was expired and the refresh token renewed it. */
-  refreshedTokens?: { accessToken: string; refreshToken: string };
-}
+const CREDS_MEM_TTL_MS = 60_000;
+const NOTIFY_CHECK_MEM_TTL_MS = 5 * 60_000;
 
-async function getUser(request: Request): Promise<ResolvedUser> {
-  const cachedUser = await getAuthenticatedSupabaseUser(request);
-  if (cachedUser) return { user: cachedUser };
-
+async function refreshUserFromCookie(request: Request): Promise<{
+  user: User;
+  refreshedTokens: { accessToken: string; refreshToken: string };
+} | null> {
   const cookieHeader = request.headers.get("cookie") || "";
   const cookies = Object.fromEntries(
     cookieHeader.split(";").map((c) => {
@@ -100,49 +102,73 @@ async function getUser(request: Request): Promise<ResolvedUser> {
   );
 
   const refreshToken = cookies["sb-refresh-token"];
-  if (refreshToken) {
-    const supabase = getSupabaseServiceRole();
-    const { data, error } = await supabase.auth.refreshSession({
-      refresh_token: refreshToken,
-    });
-    if (!error && data.session && data.user) {
-      return {
-        user: data.user,
-        refreshedTokens: {
-          accessToken: data.session.access_token,
-          refreshToken: data.session.refresh_token,
-        },
-      };
-    }
+  if (!refreshToken) return null;
+  const supabase = getSupabaseServiceRole();
+  const { data, error } = await supabase.auth.refreshSession({
+    refresh_token: refreshToken,
+  });
+  if (!error && data.session && data.user) {
+    return {
+      user: data.user,
+      refreshedTokens: {
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+      },
+    };
   }
-
-  return { user: null };
+  return null;
 }
 
-/** Attach renewed auth cookies (from a server-side token refresh) to a response. */
+/** Attach renewed auth cookies (and signed access meta) to a response. */
 function applyRefreshedAuth(
   response: NextResponse,
   refreshedTokens?: { accessToken: string; refreshToken: string },
-  request?: Request
+  request?: Request,
+  sessionMeta?: {
+    user: User;
+    access: Awaited<ReturnType<typeof resolveUserAccessInfo>>;
+    needsSessionCookie?: boolean;
+  }
 ): NextResponse {
-  if (!refreshedTokens) return response;
   const secure = request
     ? isSecureRequest(request)
     : process.env.NODE_ENV === "production";
-  response.cookies.set("sb-access-token", refreshedTokens.accessToken, {
-    httpOnly: true,
-    secure,
-    sameSite: "lax",
-    path: "/",
-    maxAge: 60 * 60 * 24 * 7,
-  });
-  response.cookies.set("sb-refresh-token", refreshedTokens.refreshToken, {
-    httpOnly: true,
-    secure,
-    sameSite: "lax",
-    path: "/",
-    maxAge: 60 * 60 * 24 * 30,
-  });
+
+  if (refreshedTokens) {
+    response.cookies.set("sb-access-token", refreshedTokens.accessToken, {
+      httpOnly: true,
+      secure,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+    });
+    response.cookies.set("sb-refresh-token", refreshedTokens.refreshToken, {
+      httpOnly: true,
+      secure,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 30,
+    });
+    if (sessionMeta) {
+      attachSignedSessionCookieForToken(
+        response,
+        refreshedTokens.accessToken,
+        sessionMeta.user,
+        sessionMeta.access,
+        secure
+      );
+    }
+    return response;
+  }
+
+  if (sessionMeta?.needsSessionCookie && request) {
+    attachSignedSessionCookie(
+      response,
+      request,
+      sessionMeta.user,
+      sessionMeta.access
+    );
+  }
   return response;
 }
 
@@ -424,6 +450,13 @@ export async function GET(request: Request) {
   let userId: string | null = null;
   let creds: CredentialRow[] | null = null;
   let refreshedTokens: { accessToken: string; refreshToken: string } | undefined;
+  let sessionMeta:
+    | {
+        user: User;
+        access: Awaited<ReturnType<typeof resolveUserAccessInfo>>;
+        needsSessionCookie?: boolean;
+      }
+    | undefined;
   let allowedProjectSet: Set<number> | null = null;
   let accessMeta:
     | {
@@ -434,12 +467,30 @@ export async function GET(request: Request) {
       }
     | undefined;
   try {
-    const resolved = await getUser(request);
-    if (!resolved.user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    let user: User;
+    let access: Awaited<ReturnType<typeof resolveUserAccessInfo>>;
+    let needsSessionCookie = false;
+
+    const auth = await requireAuthenticatedAccess(request);
+    if (auth.ok) {
+      user = auth.user;
+      access = auth.access;
+      needsSessionCookie = Boolean(auth.needsSessionCookie);
+    } else if (auth.response.status === 401) {
+      const refreshed = await refreshUserFromCookie(request);
+      if (!refreshed) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      user = refreshed.user;
+      refreshedTokens = refreshed.refreshedTokens;
+      access = await resolveUserAccessInfo(user);
+      needsSessionCookie = true;
+    } else {
+      return auth.response;
     }
-    const user = resolved.user;
-    const access = await resolveUserAccessInfo(user);
+
+    sessionMeta = { user, access, needsSessionCookie };
+
     if (access.role === "branch") {
       return NextResponse.json(
         { error: "Forbidden: monitoring access required" },
@@ -456,7 +507,6 @@ export async function GET(request: Request) {
     const ownerAdminId = access.adminUserId;
     allowedProjectSet = isViewer ? new Set(access.allowedProjectIds) : null;
     userId = ownerAdminId;
-    refreshedTokens = resolved.refreshedTokens;
 
     accessMeta = {
       role: access.role,
@@ -465,18 +515,24 @@ export async function GET(request: Request) {
       allowedProjectCount: isViewer ? access.allowedProjectIds.length : null,
     };
 
-    const supabase = getSupabaseServiceRole();
-    const { data: credsData, error: credsError } = await supabase
-      .from("api_credentials")
-      .select("*")
-      .eq("user_id", ownerAdminId)
-      .eq("is_active", true);
+    const credsCacheKey = `active-creds:v1:${ownerAdminId}`;
+    let credRows = cacheGet<CredentialRow[]>(credsCacheKey);
+    if (!credRows) {
+      const supabase = getSupabaseServiceRole();
+      const { data: credsData, error: credsError } = await supabase
+        .from("api_credentials")
+        .select(
+          "id, name, app_id, secret, bootstrap_token, base_url, selected_group_ids, selected_received_group_ids"
+        )
+        .eq("user_id", ownerAdminId)
+        .eq("is_active", true);
 
-    if (credsError) {
-      return NextResponse.json({ error: credsError.message }, { status: 500 });
+      if (credsError) {
+        return NextResponse.json({ error: credsError.message }, { status: 500 });
+      }
+      credRows = (credsData || []) as unknown as CredentialRow[];
+      cacheSet(credsCacheKey, credRows, CREDS_MEM_TTL_MS);
     }
-
-    const credRows = (credsData || []) as unknown as CredentialRow[];
     creds = credRows;
 
     if (credRows.length === 0) {
@@ -491,7 +547,8 @@ export async function GET(request: Request) {
           access: accessMeta,
         }),
         refreshedTokens,
-        request
+        request,
+        sessionMeta
       );
     }
 
@@ -677,16 +734,22 @@ export async function GET(request: Request) {
         await processTelegramInbox().catch(() => undefined);
       });
     } else if (payload) {
-      // Fresh hit — send inline (bounded): if a host froze after() before the
-      // report went out, the next poll delivers it.
-      await Promise.race([
-        sendOfflineReports(uid, payload).catch(() => undefined),
-        new Promise((resolve) => {
-          const t = setTimeout(resolve, 12_000);
-          (t as NodeJS.Timeout).unref?.();
-        }),
-      ]);
-      after(() => processTelegramInbox().catch(() => undefined));
+      const notifyKey = `notify-checked:v1:${uid}`;
+      const lastCheckedBuild = cacheGet<number>(notifyKey);
+      const currentBuild = typeof payload.builtAt === "number" ? payload.builtAt : 0;
+      if (!lastCheckedBuild || lastCheckedBuild !== currentBuild) {
+        cacheSet(notifyKey, currentBuild || Date.now(), NOTIFY_CHECK_MEM_TTL_MS);
+        // Fresh hit — send inline (bounded): if a host froze after() before the
+        // report went out, the next poll delivers it.
+        await Promise.race([
+          sendOfflineReports(uid, payload).catch(() => undefined),
+          new Promise((resolve) => {
+            const t = setTimeout(resolve, 12_000);
+            (t as NodeJS.Timeout).unref?.();
+          }),
+        ]);
+        after(() => processTelegramInbox().catch(() => undefined));
+      }
     }
 
     // A degraded rebuild that produced no sites must not blank a dashboard an
@@ -719,7 +782,8 @@ export async function GET(request: Request) {
           nextUpdateAt: Date.now() + REVALIDATE_POLL_SECONDS * 1000,
         }),
         refreshedTokens,
-        request
+        request,
+        sessionMeta
       );
     }
 
@@ -821,7 +885,8 @@ export async function GET(request: Request) {
         access: accessMeta,
       }),
       refreshedTokens,
-      request
+      request,
+      sessionMeta
     );
   } catch (error) {
     // Last-resort durable fallback — a 500 with nothing in it is what left the
@@ -848,7 +913,8 @@ export async function GET(request: Request) {
               ...(accessMeta ? { access: accessMeta } : {}),
             }),
             refreshedTokens,
-            request
+            request,
+            sessionMeta
           );
         }
       } catch {
@@ -1078,14 +1144,47 @@ async function buildDashboard(
       prevOfflineByGroup.set(prevP.groupId, prevP.offlineCount);
     }
 
-    // Read persisted `projects_cache` (from Settings → Sync devices) when
-    // available so cold instances skip 5 live `/group/single/tree` calls.
+    // Read persisted `projects_cache` (from Settings → Sync devices) lazily,
+    // cached per credential so regular polls avoid downloading megabytes of JSONB.
     const parsedCacheByCred = new Map<
       string,
       ReturnType<typeof parseProjectsCache>
     >();
+    const missingPcCredIds: string[] = [];
     for (const cred of creds) {
-      parsedCacheByCred.set(cred.id, parseProjectsCache(cred.projects_cache));
+      if (cred.projects_cache !== undefined) {
+        parsedCacheByCred.set(cred.id, parseProjectsCache(cred.projects_cache));
+        continue;
+      }
+      const pcCached = cacheGet<ReturnType<typeof parseProjectsCache>>(
+        `projects-cache:v1:${cred.id}`
+      );
+      if (pcCached !== undefined) {
+        parsedCacheByCred.set(cred.id, pcCached);
+      } else {
+        missingPcCredIds.push(cred.id);
+      }
+    }
+    if (missingPcCredIds.length > 0) {
+      try {
+        const sb = getSupabaseServiceRole();
+        const { data: pcRows } = await sb
+          .from("api_credentials")
+          .select("id, projects_cache")
+          .in("id", missingPcCredIds);
+        for (const r of pcRows || []) {
+          const cid = String((r as { id?: unknown }).id || "");
+          const parsed = parseProjectsCache(
+            (r as { projects_cache?: unknown }).projects_cache
+          );
+          if (cid) {
+            parsedCacheByCred.set(cid, parsed);
+            cacheSet(`projects-cache:v1:${cid}`, parsed, 15 * 60_000);
+          }
+        }
+      } catch {
+        // fallback to live tree fetch below
+      }
     }
 
     // Shared sites live under a sharing credential that cannot read
@@ -1735,6 +1834,13 @@ async function buildDashboard(
       }
     }
 
+    // Batch-load all missing site-name geocode entries in 1 Supabase query.
+    await warmGeoCacheBatch(
+      geoQueue
+        .filter((p) => p.totalCount > 0 && (p.latitude == null || p.longitude == null))
+        .map((p) => geoSiteNameCacheKey(p.groupId))
+    );
+
     // Shared-from-external sites: Ruijie denies group geo for every linked
     // credential. Fall back to place-name geocode (municipality in site label).
     // Kept bounded so sync responses stay well inside the serverless timeout.
@@ -1778,6 +1884,12 @@ async function buildDashboard(
         });
       }
     }
+    await warmGeoCacheBatch(
+      allProjects
+        .filter((p) => p.latitude != null && p.longitude != null)
+        .map((p) => geoProvinceKey(p.latitude as number, p.longitude as number))
+    );
+
     await Promise.all(
       allProjects.map(async (p) => {
         const inferred = inferRegion10Province(p.name, p.latitude, p.longitude);
@@ -1818,7 +1930,11 @@ async function buildDashboard(
     // independent of `dashboard_cache`, so cold starts, browser reopens,
     // overnight/weekend gaps, and cache clears never reset offline durations.
     const observedAt = Date.now();
-    const { map: outageStarts, lastSyncedAt } = await loadOutageStarts(userId);
+    const {
+      map: outageStarts,
+      lastSyncedAt,
+      fromFallback: outageFromFallback,
+    } = await loadOutageStarts(userId);
     const seedSource = opts?.seedPrev || opts?.prev;
     seedOutageStartsFromPrev(
       outageStarts,
@@ -1856,7 +1972,9 @@ async function buildDashboard(
     }
 
     if (dirty || lastSyncedAt === 0) {
-      await saveOutageStarts(userId, outageStarts, removedGroupIds, observedAt);
+      await saveOutageStarts(userId, outageStarts, removedGroupIds, observedAt, {
+        cleanupFallback: outageFromFallback,
+      });
     }
 
     // Rows without a vendor-reported lastOnline/lastSeen (shared Ruijie projects

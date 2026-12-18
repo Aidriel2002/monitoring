@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { requireAuthenticatedAccess } from "@/lib/auth-access";
+import {
+  attachSignedSessionCookie,
+  requireAuthenticatedAccess,
+} from "@/lib/auth-access";
 
 export async function GET(request: Request) {
   try {
@@ -11,7 +14,7 @@ export async function GET(request: Request) {
       );
     }
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       authenticated: true,
       user: {
         id: auth.user.id,
@@ -27,6 +30,10 @@ export async function GET(request: Request) {
             : null,
       },
     });
+    if (auth.needsSessionCookie) {
+      attachSignedSessionCookie(response, request, auth.user, auth.access);
+    }
+    return response;
   } catch {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }

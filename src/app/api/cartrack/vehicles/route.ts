@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cacheGet, cacheSet } from "@/lib/cache";
-import { requireAuthenticatedAccess } from "@/lib/auth-access";
+import {
+  attachSignedSessionCookie,
+  requireAuthenticatedAccess,
+} from "@/lib/auth-access";
 import { getLiveCartrackSnapshot } from "@/lib/cartrack";
 import { loadCartrackAccessState } from "@/lib/cartrack-access-store";
 import { loadCartrackConfig } from "@/lib/cartrack-store";
@@ -65,6 +68,14 @@ export async function GET(request: NextRequest) {
       email: user.email || "",
     };
 
+    const respondJson = (body: Record<string, unknown>) => {
+      const res = NextResponse.json(body);
+      if (auth.needsSessionCookie) {
+        attachSignedSessionCookie(res, request, user, access);
+      }
+      return res;
+    };
+
     try {
       const snapshot = await getLiveCartrackSnapshot(ownerAdminId, config, {
         force,
@@ -79,7 +90,7 @@ export async function GET(request: NextRequest) {
           (v) => v.almostReached5000 || v.highestSeverity !== "ok"
         ).length;
         if (isSummary) {
-          return NextResponse.json({
+          return respondJson({
             configured: snapshot.configured,
             alertCount: branchNearLimitCount,
           });
@@ -104,7 +115,7 @@ export async function GET(request: NextRequest) {
           }
         }
 
-        return NextResponse.json({
+        return respondJson({
           configured: snapshot.configured,
           fetchedAt: snapshot.fetchedAt,
           vehicles: filteredVehicles,
@@ -123,13 +134,13 @@ export async function GET(request: NextRequest) {
         const adminNearLimitCount = snapshot.vehicles.filter(
           (v) => v.almostReached5000 || v.highestSeverity !== "ok"
         ).length;
-        return NextResponse.json({
+        return respondJson({
           configured: snapshot.configured,
           alertCount: adminNearLimitCount,
         });
       }
 
-      return NextResponse.json({
+      return respondJson({
         ...snapshot,
         vehicleTypes: config.vehicleTypes,
         maintenanceRules: config.maintenanceRules,
@@ -142,7 +153,7 @@ export async function GET(request: NextRequest) {
         apiError instanceof Error
           ? apiError.message
           : "Failed to fetch live Cartrack telemetry";
-      return NextResponse.json({
+      return respondJson({
         configured: Boolean(config.username && config.password),
         fetchedAt: Date.now(),
         vehicles: [],

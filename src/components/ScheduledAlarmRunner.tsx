@@ -37,6 +37,48 @@ interface ActiveAlarmToast {
 }
 
 const FIRED_STORAGE_KEY = "scheduled-alarms:fired:v1";
+const ALARM_CLIENT_CACHE_KEY = "scheduled-alarms:client:v1";
+const ALARM_CLIENT_TTL_MS = 10 * 60_000;
+
+function readClientAlarmsCache(): ScheduledAlarm[] | null {
+  try {
+    const raw = window.sessionStorage.getItem(ALARM_CLIENT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      alarms?: ScheduledAlarm[];
+      fetchedAt?: number;
+    };
+    if (
+      Array.isArray(parsed.alarms) &&
+      typeof parsed.fetchedAt === "number" &&
+      Date.now() - parsed.fetchedAt < ALARM_CLIENT_TTL_MS
+    ) {
+      return parsed.alarms;
+    }
+  } catch {
+    // storage unavailable
+  }
+  return null;
+}
+
+function writeClientAlarmsCache(alarms: ScheduledAlarm[]): void {
+  try {
+    window.sessionStorage.setItem(
+      ALARM_CLIENT_CACHE_KEY,
+      JSON.stringify({ alarms, fetchedAt: Date.now() })
+    );
+  } catch {
+    // storage unavailable
+  }
+}
+
+function clearClientAlarmsCache(): void {
+  try {
+    window.sessionStorage.removeItem(ALARM_CLIENT_CACHE_KEY);
+  } catch {
+    // storage unavailable
+  }
+}
 
 function readFiredKeys(): Record<string, number> {
   try {
@@ -259,37 +301,53 @@ export default function ScheduledAlarmRunner() {
 
   const forbiddenRef = useRef(false);
 
-  const fetchAlarms = useCallback(async () => {
-    if (isLoginPage || forbiddenRef.current) return;
-    try {
-      const res = await authFetch("/api/settings/alarms", {
-        cache: "no-store",
-      });
-      if (res.status === 401 || res.status === 403) {
-        forbiddenRef.current = true;
-        return;
-      }
-      if (!res.ok) return;
-      const data = (await res.json()) as { alarms?: ScheduledAlarm[] };
-      if (Array.isArray(data.alarms)) {
-        setAlarms(data.alarms);
-        for (const a of data.alarms) {
-          preloadFunnyAlarmAudio(a.soundId);
+  const fetchAlarms = useCallback(
+    async (force = false) => {
+      if (isLoginPage || forbiddenRef.current) return;
+      if (!force) {
+        const cached = readClientAlarmsCache();
+        if (cached) {
+          setAlarms(cached);
+          for (const a of cached) preloadFunnyAlarmAudio(a.soundId);
+          return;
         }
       }
-    } catch {
-      // ignore transient network errors
-    }
-  }, [isLoginPage]);
+      try {
+        const res = await authFetch("/api/settings/alarms", {
+          cache: "no-store",
+        });
+        if (res.status === 401 || res.status === 403) {
+          forbiddenRef.current = true;
+          clearClientAlarmsCache();
+          return;
+        }
+        if (!res.ok) return;
+        const data = (await res.json()) as { alarms?: ScheduledAlarm[] };
+        if (Array.isArray(data.alarms)) {
+          setAlarms(data.alarms);
+          writeClientAlarmsCache(data.alarms);
+          for (const a of data.alarms) {
+            preloadFunnyAlarmAudio(a.soundId);
+          }
+        }
+      } catch {
+        // ignore transient network errors
+      }
+    },
+    [isLoginPage]
+  );
 
   useEffect(() => {
     if (isLoginPage) return;
-    fetchAlarms();
+    void fetchAlarms(false);
 
-    const refreshTimer = window.setInterval(fetchAlarms, 10 * 60_000);
+    const refreshTimer = window.setInterval(() => {
+      void fetchAlarms(true);
+    }, 10 * 60_000);
     const onUpdated = () => {
       forbiddenRef.current = false;
-      void fetchAlarms();
+      clearClientAlarmsCache();
+      void fetchAlarms(true);
     };
     const onTest = (e: Event) => {
       const custom = e as CustomEvent<{
@@ -313,7 +371,8 @@ export default function ScheduledAlarmRunner() {
       bc = new BroadcastChannel(ALARMS_BROADCAST_CHANNEL);
       bc.onmessage = () => {
         forbiddenRef.current = false;
-        void fetchAlarms();
+        clearClientAlarmsCache();
+        void fetchAlarms(true);
       };
     } catch {
       // optional

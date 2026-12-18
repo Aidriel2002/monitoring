@@ -9,8 +9,8 @@ const MAX_SITES = 40;
 const MAX_TEXT_CHARS = 4000;
 /** Disk cache: phone → Telegram chat id (learned from bot inbox messages). */
 const CHAT_MAP_KEY = "tg:phone-chat-map";
-/** Inbox scans from the dashboard poll are throttled to one per minute. */
-const INBOX_SCAN_MIN_INTERVAL_MS = 60_000;
+/** Inbox scans from the dashboard poll are throttled to once every 3 minutes. */
+const INBOX_SCAN_MIN_INTERVAL_MS = 3 * 60_000;
 let lastInboxScanAt = 0;
 /** One in-flight report per user per instance (parallel polls dedupe here). */
 const notifyingUsers = new Set<string>();

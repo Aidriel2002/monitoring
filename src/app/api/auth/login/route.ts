@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { getSupabaseServiceRole } from "@/lib/supabase";
-import { isSecureRequest, resolveUserAccessInfo } from "@/lib/auth-access";
+import {
+  attachSignedSessionCookieForToken,
+  isSecureRequest,
+  resolveUserAccessInfo,
+} from "@/lib/auth-access";
 
 async function readCredentials(request: Request): Promise<{
   email: string;
@@ -91,6 +95,14 @@ export async function POST(request: Request) {
       path: "/",
       maxAge: 60 * 60 * 24 * 30, // 30 days
     });
+
+    attachSignedSessionCookieForToken(
+      response,
+      data.session.access_token,
+      data.user,
+      access,
+      secureCookie
+    );
 
     return response;
   } catch {

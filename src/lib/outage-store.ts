@@ -27,6 +27,8 @@ export interface LoadedOutageState {
   map: OutageMap;
   /** Epoch ms of the last durable reconciliation (0 = never persisted yet). */
   lastSyncedAt: number;
+  /** True when loaded from geo_cache fallback (triggers one-time cleanup when primary saves). */
+  fromFallback?: boolean;
 }
 
 /**
@@ -207,7 +209,9 @@ export async function loadOutageStarts(userId: string): Promise<LoadedOutageStat
         fb.value,
         Number.isFinite(storedMs) ? storedMs : 0
       );
-      if (parsed.map.size > 0 || parsed.lastSyncedAt > 0) return parsed;
+      if (parsed.map.size > 0 || parsed.lastSyncedAt > 0) {
+        return { ...parsed, fromFallback: true };
+      }
     }
   } catch (e) {
     console.warn(
@@ -233,7 +237,8 @@ export async function saveOutageStarts(
   userId: string,
   map: OutageMap,
   removedGroupIds: number[] = [],
-  syncedAt = Date.now()
+  syncedAt = Date.now(),
+  opts?: { cleanupFallback?: boolean }
 ): Promise<void> {
   const serialized = serializeMap(map);
   const payload: PersistedPayload = { syncedAt, entries: serialized };
@@ -294,9 +299,9 @@ export async function saveOutageStarts(
     }
 
     if (savedToPrimary && !tableMissing) {
-      // Primary table is active — clear any legacy fallback row so recovered
-      // outages can never be resurrected when `outage_starts` has no active rows.
-      await sb.from(FALLBACK_TABLE).delete().eq("key", fallbackKey(userId));
+      if (opts?.cleanupFallback) {
+        await sb.from(FALLBACK_TABLE).delete().eq("key", fallbackKey(userId));
+      }
       return;
     }
 
@@ -463,30 +468,33 @@ export function reconcileOutageStarts(
     const derived = site.derivedOldestOffline;
 
     if (derived > 0) {
-      // Ruijie returned real device `lastOnline` timestamps for this site:
-      // trust `derived` directly instead of clamping to an older cached start,
-      // so replaced/removed devices (e.g. a swapped router) or brief online
-      // recoveries between polls never leave a site stuck on stale downtime.
+      const changed =
+        !existing ||
+        existing.source !== "device" ||
+        Math.abs(existing.startedAt - derived) > 1000 ||
+        observedAt - existing.lastSeenAt >= 15 * 60_000;
       map.set(site.groupId, {
         startedAt: derived,
-        lastSeenAt: observedAt,
+        lastSeenAt: changed ? observedAt : existing.lastSeenAt,
         source: "device",
       });
       resolved.set(site.groupId, derived);
-      dirty = true;
+      if (changed) dirty = true;
     } else {
-      // Aggregate-only received project: NEVER expire an active outage just
-      // because the site wasn't polled for >6h or >24h. Only clear on recovery.
       const startedAt =
         existing && existing.startedAt > 0 ? existing.startedAt : observedAt;
       const source: OutageSource = existing ? existing.source : "observed";
+      const changed =
+        !existing ||
+        existing.startedAt <= 0 ||
+        observedAt - existing.lastSeenAt >= 15 * 60_000;
       map.set(site.groupId, {
         startedAt,
-        lastSeenAt: observedAt,
+        lastSeenAt: changed ? observedAt : existing.lastSeenAt,
         source,
       });
       resolved.set(site.groupId, startedAt);
-      dirty = true;
+      if (changed) dirty = true;
     }
   }
 

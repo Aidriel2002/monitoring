@@ -19,7 +19,67 @@ const TTL_GEOCODE_MISS_MS = 7 * 24 * 60 * 60_000;
  * starts. Only positive results are stored (negatives are transient).
  * Best-effort: every failure degrades silently to the external geocoder.
  */
+/** Tracks keys recently verified absent in Supabase `geo_cache` (avoids per-item DB fallback). */
+const DB_MISS_KEY_PREFIX = "geo:db-miss:";
+const TTL_DB_MISS_MS = 10 * 60_000;
+
+export function geoProvinceKey(latitude: number, longitude: number): string {
+  return `geo:province:${latitude.toFixed(4)},${longitude.toFixed(4)}`;
+}
+
+export function geoSiteNameCacheKey(groupId: number): string {
+  return `geo:site-name:${groupId}`;
+}
+
+/**
+ * Batch-load many `geo_cache` keys in 1 (or a few) `.in("key", ...)` calls
+ * instead of firing 100+ individual HTTP requests during a cold dashboard rebuild.
+ */
+export async function warmGeoCacheBatch(keys: string[]): Promise<void> {
+  const unique = Array.from(new Set(keys)).filter((k) => {
+    if (!k) return false;
+    if (cacheGet(k) !== undefined) return false;
+    if (diskGet(k) !== undefined) return false;
+    if (cacheGet(`${DB_MISS_KEY_PREFIX}${k}`) !== undefined) return false;
+    return true;
+  });
+  if (unique.length === 0) return;
+
+  try {
+    const sb = getSupabaseServiceRole();
+    const CHUNK = 150;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const slice = unique.slice(i, i + CHUNK);
+      const { data, error } = await sb
+        .from("geo_cache")
+        .select("key, value")
+        .in("key", slice);
+      if (error) continue;
+
+      const found = new Set<string>();
+      for (const row of data || []) {
+        const k = String((row as { key?: unknown }).key || "");
+        const val = (row as { value?: unknown }).value;
+        if (!k || val === undefined || val === null) continue;
+        found.add(k);
+        cacheSet(k, val, TTL_PROVINCE_MS);
+        diskSet(k, val);
+      }
+      for (const k of slice) {
+        if (!found.has(k)) {
+          cacheSet(`${DB_MISS_KEY_PREFIX}${k}`, true, TTL_DB_MISS_MS);
+        }
+      }
+    }
+  } catch {
+    // non-fatal — individual callers degrade gracefully
+  }
+}
+
 async function geoDbGet<T>(key: string): Promise<T | undefined> {
+  if (cacheGet(`${DB_MISS_KEY_PREFIX}${key}`) !== undefined) {
+    return undefined;
+  }
   try {
     const sb = getSupabaseServiceRole();
     const { data, error } = await sb
@@ -27,7 +87,12 @@ async function geoDbGet<T>(key: string): Promise<T | undefined> {
       .select("value")
       .eq("key", key)
       .maybeSingle();
-    if (error || !data) return undefined;
+    if (error || !data) {
+      if (!error) {
+        cacheSet(`${DB_MISS_KEY_PREFIX}${key}`, true, TTL_DB_MISS_MS);
+      }
+      return undefined;
+    }
     return data.value as T;
   } catch {
     return undefined;

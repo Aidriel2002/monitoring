@@ -297,6 +297,7 @@ export async function POST(request: Request) {
     }
 
     cacheClear(`dashboard:${user.id}`);
+    cacheClear(`active-creds:v1:${user.id}`);
     cacheClear(`contacts:v1:${user.id}`);
     await durableMarkStale(user.id);
 
@@ -531,6 +532,8 @@ export async function PUT(request: Request) {
     clearOmadaCredentialCache(id);
 
     cacheClear(`dashboard:${user.id}`);
+    cacheClear(`active-creds:v1:${user.id}`);
+    cacheClear(`projects-cache:v1:${id}`);
     cacheClear(`contacts:v1:${user.id}`);
     await durableClear(user.id);
 
@@ -592,6 +595,8 @@ export async function PATCH(request: Request) {
     }
 
     cacheClear(`dashboard:${user.id}`);
+    cacheClear(`active-creds:v1:${user.id}`);
+    cacheClear(`projects-cache:v1:${id}`);
     await durableClear(user.id);
 
     return NextResponse.json({ success: true, isActive: data.is_active });
@@ -632,6 +637,8 @@ export async function DELETE(request: Request) {
     await supabase.from("geo_cache").delete().eq("key", `omada-sites:v1:${id}`);
 
     cacheClear(`dashboard:${user.id}`);
+    cacheClear(`active-creds:v1:${user.id}`);
+    cacheClear(`projects-cache:v1:${id}`);
     cacheClear(`contacts:v1:${user.id}`);
     await durableClear(user.id);
 

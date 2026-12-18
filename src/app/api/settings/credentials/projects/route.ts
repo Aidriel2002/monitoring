@@ -332,6 +332,8 @@ export async function POST(request: Request) {
     }
 
     cacheClear(`dashboard:${user.id}`);
+    cacheClear(`active-creds:v1:${user.id}`);
+    cacheClear(`projects-cache:v1:${credentialId}`);
     cacheClear(`contacts:v1:${user.id}`);
     await durableClear(user.id);
 

@@ -1,3 +1,4 @@
+import { cacheGet, cacheSet } from "@/lib/cache";
 import { getSupabaseServiceRole } from "@/lib/supabase";
 
 /**
@@ -10,6 +11,11 @@ import { getSupabaseServiceRole } from "@/lib/supabase";
  * the last healthy payload so a cold instance can answer instantly.
  */
 const TABLE = "dashboard_cache";
+const NOTIFIED_MEM_TTL_MS = 10 * 60_000;
+
+function notifiedMemKey(userId: string): string {
+  return `notified-hash:v1:${userId}`;
+}
 
 export interface DurableDashboard<T> {
   payload: T;
@@ -106,6 +112,9 @@ export async function durableMarkStale(userId: string): Promise<void> {
 
 /** Last Telegram report fingerprint for this user (null = never sent). */
 export async function notifiedHashGet(userId: string): Promise<string | null> {
+  const mem = cacheGet<{ hash: string | null }>(notifiedMemKey(userId));
+  if (mem !== undefined) return mem.hash;
+
   try {
     const sb = getSupabaseServiceRole();
     const { data, error } = await sb
@@ -113,27 +122,23 @@ export async function notifiedHashGet(userId: string): Promise<string | null> {
       .select("notified_hash")
       .eq("user_id", userId)
       .maybeSingle();
-    if (error || !data) return null;
-    return typeof data.notified_hash === "string" ? data.notified_hash : null;
+    if (error || !data) {
+      if (!error) cacheSet(notifiedMemKey(userId), { hash: null }, NOTIFIED_MEM_TTL_MS);
+      return null;
+    }
+    const hash = typeof data.notified_hash === "string" ? data.notified_hash : null;
+    cacheSet(notifiedMemKey(userId), { hash }, NOTIFIED_MEM_TTL_MS);
+    return hash;
   } catch {
     return null;
   }
 }
 
-/**
- * Record that the report for `hash` was delivered. Creates a stub row (default
- * empty payload) when the user has none yet — durableLoad ignores those stubs.
- *
- * IMPORTANT: never include `payload` here. A supabase-js upsert SETs every
- * provided column, so sending `payload: {}` overwrote the last healthy
- * dashboard payload on every Telegram report — cold starts then had to redo
- * the full rebuild and timed out (502 / "Error fetching dashboard", 0 sites).
- * Omitting the column leaves the existing payload untouched on conflict.
- */
 export async function notifiedHashSet(
   userId: string,
   hash: string
 ): Promise<void> {
+  cacheSet(notifiedMemKey(userId), { hash }, NOTIFIED_MEM_TTL_MS);
   try {
     const sb = getSupabaseServiceRole();
     await sb

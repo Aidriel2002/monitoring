@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminAccess } from "@/lib/auth-access";
+import {
+  attachSignedSessionCookie,
+  requireAdminAccess,
+} from "@/lib/auth-access";
 import {
   getAlarmPreset,
   isValidAlarmTime,
@@ -25,7 +28,11 @@ export async function GET(request: Request) {
     const user = auth.user;
 
     const alarms = await listScheduledAlarms(user.id);
-    return NextResponse.json({ alarms });
+    const res = NextResponse.json({ alarms });
+    if (auth.needsSessionCookie) {
+      attachSignedSessionCookie(res, request, auth.user, auth.access);
+    }
+    return res;
   } catch (error) {
     console.error("Error fetching scheduled alarms:", error);
     return NextResponse.json(
